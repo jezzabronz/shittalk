@@ -19,9 +19,9 @@ jobs:
       - name: The image builds, starts and answers
         run: |
           docker build --build-arg VERSION=test -t shittalk:test .
-          docker run -d --name t -e SERVER_ADDRESS=127.0.0.1 -p 8110:8110 shittalk:test
+          docker run -d --name shittalk-test -e SERVER_ADDRESS=127.0.0.1 -p 8110:8110 shittalk:test
           for i in $(seq 30); do curl -fs http://127.0.0.1:8110/health && exit 0; sleep 1; done
-          docker logs t; exit 1
+          docker logs shittalk-test; exit 1
   publish:
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')
