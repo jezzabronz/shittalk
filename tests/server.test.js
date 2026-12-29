@@ -139,6 +139,14 @@ test('mixing deck: shared, in step, and only for people in the call', async () =
   const spare = await owner.post('/api/channels', { name: 'spare', kind: 'voice' }), sid = spare.id ?? spare.channel?.id ?? (await ann.wait(x => x.t === 'channels' && x.channels.some(c => c.name === 'spare'))).channels.find(c => c.name === 'spare').id;
   ann.say({ t: 'voice', channel: sid }); await rest(); const file = await up(ann); assert.equal((await ann.post(`/api/channels/${sid}/tracks`, { file, name: 'Gone', long: 9, bpm: 0, first: 0, peaks })).status, 200); assert.equal((await ann.get('/files/' + file)).status, 200); assert.equal((await owner.call('DELETE', '/api/channels/' + sid)).status, 200); assert.equal((await ann.get('/files/' + file)).status, 404, 'music goes with its channel');
 });
+test('big files arrive in pieces, survive a lost answer, and stay within the limit', async () => {
+  const whole = new Uint8Array(900_000).map((_, i) => i * 7 % 251), send = (p, q, a, b) => p.call('POST', '/api/files?' + q, whole.slice(a, b), { 'content-type': 'audio/wav' });
+  let r = await send(ann, 'name=big.wav&total=900000', 0, 400_000); assert.equal(r.at, 400_000); const id = r.part; assert.equal((await ann.get('/files/' + id)).status, 404);
+  assert.equal((await send(bob, `part=${id}&at=400000`, 400_000, 800_000)).status, 404, 'only for whoever started it');
+  await send(ann, `part=${id}&at=400000`, 400_000, 800_000); r = await send(ann, `part=${id}&at=400000`, 400_000, 800_000); assert.deepEqual([r.part, r.at], [id, 800_000], 'a repeated piece is not added twice');
+  assert.equal((await send(ann, `part=${id}&at=800000`, 0, 200_000)).status, 413, 'more than promised'); r = await send(ann, `part=${id}&at=800000`, 800_000, 900_000); assert.equal(r.id, id); assert.equal(r.size, 900_000);
+  const got = new Uint8Array(fs.readFileSync(path.join(dir, 'files', id))); assert.deepEqual(got, whole); assert.equal((await send(ann, 'name=x&total=2000000', 0, 10)).status, 413);
+});
 test('every emoji can be used to react', async () => {
   const all = JSON.parse(fs.readFileSync(new URL('../public/emoji.json', import.meta.url))).flatMap(e => [e[0], ...(e[3] || [])]); assert.ok(all.length > 3000, String(all.length));
   const ok = e => e.length <= 16 && /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e.replace('ℹ', ''));   // the same rule as the server

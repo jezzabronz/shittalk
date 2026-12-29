@@ -132,6 +132,7 @@ const heard = {
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
   loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, note(m) { synth.note(m); }, mix(m) { mix.take(m); }, crate(m) { mix.crate(m); }, clock(m) { loops.clock(m); },
   place(m) { S.place = m.name; drawLists(); }, gifs(m) { S.gifKey = m.key; }, web(m) { S.webSounds = m.on; },
+  hush() { call.stopSounds(); clips.hush(); },
   honk(m) { const s = m.web ? { ...m.web, emoji: '🌐' } : S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(srcOf(s), () => m.user === S.me.id && toast('That sound isn\'t online any more')); clips.honk(srcOf(s)); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
   ring(m) { if (call.channel === m.channel) return; desktop?.popup({ title: `${user(m.user).name} is calling`, text: 'Click to open the chat and answer.', channel: m.channel }); const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; call.blip(660, 880, 660, 880); },
   moved() { if (call.state !== 'off') call.leave(); },
@@ -382,15 +383,25 @@ $('#composer').onsubmit = async e => {
   S.adding = []; S.reply = null; S.freshFrom = null; const rest = area.value.trim() === text ? '' : area.value; drawComposer(); const now = $('#composer textarea'); now.value = rest; now.focus(); heard.message({ message: r.message });
 };
 /** Uploads a file, with progress. */
+const PIECE = 20 * 1024 * 1024;
 function upload(file, name, progress) {
-  const x = new XMLHttpRequest();
-  const done = new Promise((ok, no) => {
-    x.open('POST', '/api/files?name=' + encodeURIComponent(name)); x.setRequestHeader('x-shittalk', '1'); x.setRequestHeader('content-type', file.type || 'application/octet-stream');
-    x.upload.onprogress = e => progress?.(Math.round(e.loaded / e.total * 100)); x.onerror = () => no(Object.assign(new Error('The upload failed'), { fromServer: true }));
-    x.onload = () => { let r = {}; try { r = JSON.parse(x.responseText); } catch { /* handled below */ } x.status === 200 ? ok(r) : no(Object.assign(new Error(r.error || 'The upload failed'), { fromServer: true })); };
-    x.send(file);
+  let x, stopped = false;
+  const send = (query, from) => new Promise((ok, no) => {
+    const body = file.slice(from, from + PIECE), fail = (text, again) => no(Object.assign(new Error(text), { fromServer: true, again })); x = new XMLHttpRequest();
+    x.open('POST', '/api/files?' + new URLSearchParams(query)); x.setRequestHeader('x-shittalk', '1'); x.setRequestHeader('content-type', file.type || 'application/octet-stream');
+    x.upload.onprogress = e => progress?.(Math.min(100, Math.round((from + e.loaded) / file.size * 100))); x.onerror = () => fail('The upload failed', true); x.onabort = () => fail('Stopped');
+    x.onload = () => { let r = {}; try { r = JSON.parse(x.responseText); } catch { /* handled below */ } x.status === 200 ? ok(r) : fail(r.error || 'The upload failed', x.status === 409 || x.status >= 500); };
+    x.send(body);
   });
-  return { done, stop: () => x.abort() };
+  const all = async () => {
+    let r = null, tries = 0;
+    for (;;) {
+      try { r = await send(r ? { part: r.part, at: r.at } : { name, total: file.size }, r?.at || 0); tries = 0; if (r.id) return r; }
+      catch (e) { if (stopped || !e.again || ++tries > 5) throw e; await new Promise(ok => setTimeout(ok, 1000 * tries)); }
+      if (stopped) throw Object.assign(new Error('Stopped'), { fromServer: true });
+    }
+  };
+  return { done: all(), stop: () => { stopped = true; x?.abort(); } };
 }
 function add(files) {
   for (const file of files.slice(0, 10 - S.adding.length)) {
@@ -500,7 +511,7 @@ function drawDeck() {
   if (S.deck === 'loops') { box.querySelectorAll('canvas').forEach(c => { const p = loops.state?.pads.find(x => x.id === +c.dataset.pad); if (p) wave(c, loops.sound(p)); }); animate(); }
 }
 const srcOf = s => s.url || '/files/' + s.file, spell = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
-const soundsView = () => h('div.pads', null, h('button.pad', { 'data-k': 'rec', class: clips.on ? 'taping' : '', onclick: () => clips.on ? endClip() : clipSheet() }, clips.on ? icon('square') : icon('circle'), clips.on ? 'Stop recording' : 'Record the call'), h('button.pad', { 'data-k': 'web', onclick: webSheet }, icon('globe'), 'Find sounds online'), clips.last && !clips.on && h('button.pad', { 'data-k': 'last', onclick: () => cropSheet(clips.last) }, icon('scissors'), 'Your last recording'), S.sounds.map(s => h('div.padbox', null, h('button.pad', { 'data-k': 's' + s.id, title: s.credit || '', onclick: () => say({ t: 'honk', sound: s.id }) }, h('i', null, s.emoji), s.name), (s.user === S.me.id || isAdmin()) && tap('x', 'Delete ' + s.name, async () => { if (await sure(`Delete ${s.name}?`, 'It disappears for everyone.', 'Delete')) attempt(() => api('DELETE', '/sounds/' + s.id)); }))), h('button.pad', { onclick: newSound }, icon('plus'), 'Add a sound'));
+const soundsView = () => h('div.pads', null, h('button.pad', { 'data-k': 'rec', class: clips.on ? 'taping' : '', onclick: () => clips.on ? endClip() : clipSheet() }, clips.on ? icon('square') : icon('circle'), clips.on ? 'Stop recording' : 'Record the call'), h('button.pad', { 'data-k': 'web', onclick: webSheet }, icon('globe'), 'Find sounds online'), h('button.pad', { 'data-k': 'hush', title: 'For everyone in the call', onclick: () => say({ t: 'hush' }) }, icon('volume-x'), 'Stop sounds'), clips.last && !clips.on && h('button.pad', { 'data-k': 'last', onclick: () => cropSheet(clips.last) }, icon('scissors'), 'Your last recording'), S.sounds.map(s => h('div.padbox', null, h('button.pad', { 'data-k': 's' + s.id, title: s.credit || '', onclick: () => say({ t: 'honk', sound: s.id }) }, h('i', null, s.emoji), s.name), (s.user === S.me.id || isAdmin()) && tap('x', 'Delete ' + s.name, async () => { if (await sure(`Delete ${s.name}?`, 'It disappears for everyone.', 'Delete')) attempt(() => api('DELETE', '/sounds/' + s.id)); }))), h('button.pad', { onclick: newSound }, icon('plus'), 'Add a sound'));
 let lastSent = 0, sendLater;
 const gently = m => { clearTimeout(sendLater); const go = () => { lastSent = Date.now(); say(m); }, left = 130 - (Date.now() - lastSent); if (left <= 0) go(); else sendLater = setTimeout(go, left); };
 const lengthOf = p => p.bars ? `${p.bars} bar${p.bars > 1 ? 's' : ''}` : 'plays once';
@@ -784,7 +795,7 @@ addEventListener('blur', () => { for (const id of [...down.keys()]) if (!id.star
 async function useMidi() {
   if (midi) { for (const i of midi.inputs.values()) i.onmidimessage = null; midi.onstatechange = null; midi = null; for (const id of [...down.keys()]) if (id.startsWith('m')) release(id); }
   else {
-    try { midi = await navigator.requestMIDIAccess(); } catch { return toast('Your browser is blocking MIDI. Allow it in the address bar, then try again.'); }
+    try { midi = await navigator.requestMIDIAccess(); } catch { return toast(desktop ? 'This version of the Windows app can\'t use MIDI. Get the newest one under Settings, Windows app.' : 'Your browser is blocking MIDI. Allow it in the address bar, then try again.'); }
     const listen = () => { for (const i of midi?.inputs.values() || []) i.onmidimessage = heardMidi; }; midi.onstatechange = listen; listen(); const names = [...midi.inputs.values()].map(i => i.name); toast(names.length ? `Listening to ${names.join(', ')}` : 'No MIDI keyboard found yet. Plug one in.');
   }
   for (const b of keys?.el.querySelectorAll('.btn') || []) if (b.textContent === 'MIDI') b.setAttribute('aria-pressed', String(!!midi));
@@ -816,7 +827,7 @@ async function takeLoop() {
 }
 function newSound() {
   const d = sheet('Add a sound', () => h('form', { style: { display: 'grid', gap: '16px' }, onsubmit: e => { e.preventDefault(); const f = e.target, file = f.file.files[0]; if (file.size > S.maxSound) return toast(`Sounds can be ${Math.round(S.maxSound / 1048576)} MB at most`); attempt(async () => { const up = await upload(file, file.name).done; await api('POST', '/sounds', { name: f.name.value, emoji: f.emoji.value, file: up.id }); d.close(); }); } },
-    h('label', null, 'Sound file', h('input', { name: 'file', type: 'file', accept: 'audio/*', required: true, onchange: e => { const f = e.target.form; if (!f.name.value) f.name.value = (e.target.files[0]?.name || '').replace(/\.\w+$/, '').slice(0, 24); } }), h('span.hint', null, 'MP3, OGG, WAV or M4A, up to 2 MB')), h('label', null, 'Name', h('input', { name: 'name', required: true, maxLength: 24 })), h('label', null, 'Emoji', h('input', { name: 'emoji', value: '🔊', required: true, maxLength: 16 })), h('button.btn.zing', null, 'Add')));
+    h('label', null, 'Sound file', h('input', { name: 'file', type: 'file', accept: 'audio/*', required: true, onchange: e => { const f = e.target.form; if (!f.name.value) f.name.value = (e.target.files[0]?.name || '').replace(/\.\w+$/, '').slice(0, 24); } }), h('span.hint', null, `MP3, OGG, WAV or M4A, up to ${Math.round(S.maxSound / 1048576)} MB`)), h('label', null, 'Name', h('input', { name: 'name', required: true, maxLength: 24 })), h('label', null, 'Emoji', h('input', { name: 'emoji', value: '🔊', required: true, maxLength: 16 })), h('button.btn.zing', null, 'Add')));
 }
 
 // ---------- People and invites ----------
@@ -898,7 +909,8 @@ function desktopSettings(d) {
   if (!desktop) return [];
   const row = (what, label) => h('label', null, label, h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, k => { if (k) { hotkeys[what] = k; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); } d().redraw(); }) }, hotkeys[what]?.label || 'Off. Click to choose a key'), hotkeys[what] && h('button.btn', { style: { 'margin-top': '6px' }, onclick: () => { delete hotkeys[what]; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); d().redraw(); } }, 'Turn off')));
   const tick = (key, label) => { const box = h('input', { type: 'checkbox', onchange: () => desktop.settings({ [key]: box.checked }) }); desktop.settings().then(s => { box.checked = s[key]; }); return h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, box, label); };
-  return [row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows')];
+  const news = h('div', { hidden: true, style: { display: 'none', gap: '8px' } }); Promise.all([desktop.settings(), api('GET', '/windows-app')]).then(([mine, w]) => { const n = v => String(v || '0').split('.').reduce((s, x) => s * 1000 + +x, 0); if (n(w.version) <= n(mine.version)) return; news.hidden = false; news.style.display = 'grid'; news.append(h('p', null, `A newer Windows app is out${mine.version ? `. You have ${mine.version}` : ''}.`), windowsLink(), h('p.hint', null, 'Quit the app, then run the download. Your settings stay.')); }).catch(() => {});
+  return [news, row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows')];
 }
 
 // ---------- Settings ----------

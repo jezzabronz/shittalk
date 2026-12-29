@@ -28,8 +28,9 @@ export function makeClips({ loops, synth, mix, call, changed, full }) {
     let top = 0; for (let i = 0; i < data.length; i++) top = Math.max(top, Math.abs(data[i])); const up = top > .001 ? Math.min(6, .9 / top) : 1; for (let i = 0; i < data.length; i++) data[i] *= up;
     return clips.last = { data, rate: it.rate, long: data.length / it.rate, channel: it.channel, quiet: top < .004 };
   };
+  const honks = new Set(); clips.hush = () => { for (const s of honks) s.stop(); };
   /** Soundboard sounds don't pass through here, so they are added on the side. */
-  clips.honk = async src => { const it = now; if (!it?.extras) return; try { const b = await it.ctx.decodeAudioData(await (await fetch(src, { referrerPolicy: 'no-referrer' })).arrayBuffer()); if (now !== it) return; const s = it.ctx.createBufferSource(), g = it.ctx.createGain(); g.gain.value = .6; s.buffer = b; s.connect(g).connect(it.bus); s.start(); } catch (e) { console.warn('That sound is missing from the recording', e); } };
+  clips.honk = async src => { const it = now; if (!it?.extras) return; try { const b = await it.ctx.decodeAudioData(await (await fetch(src, { referrerPolicy: 'no-referrer' })).arrayBuffer()); if (now !== it) return; const s = it.ctx.createBufferSource(), g = it.ctx.createGain(); g.gain.value = .6; s.buffer = b; s.connect(g).connect(it.bus); s.start(); honks.add(s); s.onended = () => honks.delete(s); } catch (e) { console.warn('That sound is missing from the recording', e); } };
   /** A stretch of a clip, as a sound file, with its ends softened so they don't click. */
   clips.cut = (clip, a, b) => {
     const d = clip.data.slice(Math.round(a * clip.rate), Math.round(b * clip.rate)), soft = Math.min(d.length >> 1, 200); for (let i = 0; i < soft; i++) { d[i] *= i / soft; d[d.length - 1 - i] *= i / soft; }

@@ -92,7 +92,7 @@ async function pick(request, answer) {
 let sources = async () => ({ list: [] });
 
 app.whenReady().then(() => {
-  const s = session.defaultSession, ALLOWED = new Set(['media', 'display-capture', 'fullscreen', 'clipboard-sanitized-write', 'notifications', 'screen-wake-lock', 'speaker-selection']);
+  const s = session.defaultSession, ALLOWED = new Set(['media', 'display-capture', 'fullscreen', 'clipboard-sanitized-write', 'notifications', 'screen-wake-lock', 'speaker-selection', 'midi', 'midiSysex']);   // Electron asks for midiSysex even when a page only wants plain MIDI
   s.setPermissionRequestHandler((w, what, answer, d) => answer(w === win?.webContents && ours(d.requestingUrl) && ALLOWED.has(what)));
   s.setPermissionCheckHandler((w, what, from) => ours(from) && ALLOWED.has(what));
   s.setDisplayMediaRequestHandler((r, a) => { pick(r, a).catch(e => { console.error(e); a(null); }); });

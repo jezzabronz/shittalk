@@ -261,6 +261,7 @@ export function makeCall({ api, changed, toast, live }) {
   const clips = new Map();
   /** Every sound of the call as it is now, with how loud you have it: your microphone as others get it, and everybody else. */
   call.heard = () => [...(call.micTrack() && !call.muted ? [{ track: call.micTrack(), volume: 1 }] : []), ...[...call.room?.remoteParticipants.values() || []].flatMap(p => [...p.audioTrackPublications.values()].filter(x => x.track?.mediaStreamTrack).map(x => ({ track: x.track.mediaStreamTrack, volume: call.volumes[p.identity] ?? 1 })))];
+  call.stopSounds = () => { for (const a of clips.values()) a.pause(); };
   call.honk = async (src, failed) => {
     if (call.deaf) return;
     const a = clips.get(src) || new Audio(src); clips.delete(src); clips.set(src, a); if (clips.size > 60) clips.delete(clips.keys().next().value);

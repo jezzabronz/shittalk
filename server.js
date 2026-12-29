@@ -17,8 +17,8 @@ const DAY = 86_400_000;
 const PORT = +(process.env.PORT || 8110);
 const DATA = process.env.DATA_DIR || '/data';
 const MEDIA = new URL(process.env.LIVEKIT_URL || 'http://host.docker.internal:7880');
-const MAX_FILE = +(process.env.MAX_UPLOAD_MB || 50) * 1024 * 1024;
-const MAX_SOUND = 2 * 1024 * 1024;
+const MAX_FILE = +(process.env.MAX_UPLOAD_MB || 500) * 1024 * 1024;
+const MAX_SOUND = Math.min(MAX_FILE, 30 * 1024 * 1024), MAX_FACE = 2 * 1024 * 1024;
 const ADDRESS = (process.env.SERVER_ADDRESS || '').trim();
 const TRIAL = +(process.env.TRIAL_HTTPS_PORT || 0);
 
@@ -260,7 +260,7 @@ on('PATCH', '/api/me', async ({ me, body }) => {
   if (body.notify !== undefined) db.run('UPDATE users SET notify = ? WHERE id = ?', ['all', 'mentions', 'none'].includes(body.notify) ? body.notify : no(400, 'Unknown setting'), me.id);
   if (body.hue !== undefined) db.run('UPDATE users SET hue = ? WHERE id = ?', Math.abs(Math.trunc(+body.hue || 0)) % 360, me.id);
   if (body.avatar !== undefined) {
-    if (body.avatar !== null) own(me, body.avatar, 'avatar', /^image\//, MAX_SOUND);
+    if (body.avatar !== null) own(me, body.avatar, 'avatar', /^image\//, MAX_FACE);
     if (me.avatar) forget(me.avatar);
     db.run('UPDATE users SET avatar = ? WHERE id = ?', body.avatar, me.id);
   }
@@ -459,24 +459,37 @@ function own(me, id, used, type, max = Infinity) {
   return f;
 }
 function forget(id) { db.run('DELETE FROM files WHERE id = ?', id); fs.rm(filePath(id), { force: true }, () => {}); }
+// Big files come in pieces, because Cloudflare and other proxies turn away requests over 100 MB, and so that a hiccup costs one piece and not the lot.
+const coming = new Map();   // id → { user, name, type, total, size, busy, seen }
+const partPath = id => filePath(id) + '.part';
 async function upload(req, me, query) {
-  if (uploads.hit('u' + me.id)) no(429, 'That is a lot of files. Wait a few minutes.');
-  const name = str((query.get('name') || 'file').replace(/[\u0000-\u001f\u007f/\\\u202a-\u202e\u2066-\u2069]/g, ' '), 300, 'The file name').slice(-120);
-  const given = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-  const tooBig = () => no(413, `That file is too big (${Math.round(MAX_FILE / 1048576)} MB at most)`);
-  if (+(req.headers['content-length'] || 0) > MAX_FILE) tooBig();
-  const id = token(18);
-  let size = 0;
+  const tooBig = () => no(413, `That file is too big (${Math.round(MAX_FILE / 1048576)} MB at most)`), length = +(req.headers['content-length'] || 0); let id = query.get('part'), p = id && coming.get(id);
+  if (id) {
+    if (!p || p.user !== me.id) no(404, 'That upload was interrupted. Try again.'); if (p.busy) no(409, 'Still working on the last piece');
+    if (+query.get('at') !== p.size) { req.resume(); return { part: id, at: p.size }; }   // the answer to an earlier piece got lost: carry on from here
+  } else {
+    if (uploads.hit('u' + me.id)) no(429, 'That is a lot of files. Wait a few minutes.');
+    const name = str((query.get('name') || 'file').replace(/[\u0000-\u001f\u007f/\\\u202a-\u202e\u2066-\u2069]/g, ' '), 300, 'The file name').slice(-120), given = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase(), total = query.has('total') ? int(query.get('total')) : null;
+    if (length > MAX_FILE || total > MAX_FILE) tooBig(); if ([...coming.values()].filter(x => x.user === me.id).length >= 20) no(429, 'Too many uploads at once. Wait for some to finish.');
+    id = token(18); p = { user: me.id, name, type: SHOWN.has(given) ? given : 'application/octet-stream', total, size: 0 }; coming.set(id, p);
+  }
+  const from = p.size, most = p.total ?? MAX_FILE; let size = from; p.busy = true; p.seen = Date.now();
   try {
-    await pipeline(req, new Transform({ transform(b, _, done) { size += b.length; done(size > MAX_FILE ? new Oops(413, 'That file is too big') : null, b); } }), fs.createWriteStream(filePath(id)));
-    if (!size) no(400, 'That file is empty');
-  } catch (e) { fs.rm(filePath(id), { force: true }, () => {}); throw e; }
-  const type = SHOWN.has(given) ? given : 'application/octet-stream';
-  db.run('INSERT INTO files (id, user, name, type, size, at) VALUES (?, ?, ?, ?, ?, ?)', id, me.id, name, type, size, Date.now());
-  return { id, name, type, size };
+    await pipeline(req, new Transform({ transform(b, _, done) { size += b.length; done(size > most ? new Oops(413, 'That file is too big') : null, b); } }), fs.createWriteStream(partPath(id), { flags: from ? 'r+' : 'w', start: from }));
+    if (size === from) no(400, 'That file is empty');
+  } catch (e) { if (!from) { coming.delete(id); fs.rm(partPath(id), { force: true }, () => {}); } throw e; } finally { p.busy = false; p.seen = Date.now(); }
+  p.size = size; if (p.total !== null && size < p.total) return { part: id, at: size };
+  coming.delete(id); fs.truncateSync(partPath(id), size); fs.renameSync(partPath(id), filePath(id));
+  db.run('INSERT INTO files (id, user, name, type, size, at) VALUES (?, ?, ?, ?, ?, ?)', id, me.id, p.name, p.type, size, Date.now());
+  return { id, name: p.name, type: p.type, size };
+}
+/** Uploads nobody finished, including those from before a restart. */
+function sweepParts() {
+  for (const [id, p] of coming) if (!p.busy && Date.now() - p.seen > 3_600_000) coming.delete(id);
+  for (const f of fs.readdirSync(path.join(DATA, 'files'))) if (f.endsWith('.part') && !coming.has(f.slice(0, -5))) fs.rm(path.join(DATA, 'files', f), { force: true }, () => {});
 }
 function download(req, res, me, id) {
-  const f = db.get('SELECT f.*, COALESCE(m.channel, p.channel) channel FROM files f LEFT JOIN messages m ON m.id = f.message LEFT JOIN pads p ON p.file = f.id WHERE f.id = ?', id);
+  const f = db.get('SELECT f.*, COALESCE(m.channel, p.channel, k.channel) channel FROM files f LEFT JOIN messages m ON m.id = f.message LEFT JOIN pads p ON p.file = f.id LEFT JOIN tracks k ON k.file = f.id WHERE f.id = ?', id);
   if (!f || (f.channel ? !mayEnter(me, channel(f.channel)) : !f.used && f.user !== me.id)) no(404, 'That file is gone');
   const head = {
     'content-type': f.type, 'cache-control': 'private, max-age=31536000, immutable', 'accept-ranges': 'bytes', 'content-security-policy': "default-src 'none'; sandbox",
@@ -809,6 +822,8 @@ function heard(c, m) {
     if (!s) return;
     if (honks.hit('u' + c.user.id)) return send(c, { t: 'error', text: "That's enough. Wait a few seconds." });
     tell({ t: 'honk', ...(s.web ? { web: s.web } : { sound: m.sound < 0 ? -s.id : s.id }), user: c.user.id }, x => x.voice?.channel === c.voice.channel);
+  } else if (m.t === 'hush') {
+    if (c.voice && !turns.hit('u' + c.user.id)) tell({ t: 'hush' }, inCall(c.voice.channel));
   } else if (m.t === 'mix') {
     const here = c.voice?.channel; if (!here) return; if (!turns.hit('u' + c.user.id)) workDeck(here, m); tellMix(here);
   } else if (m.t === 'note') {   // the synth: notes go to the others in the call, whose apps play them
@@ -835,6 +850,7 @@ function heard(c, m) {
 
 setInterval(() => { for (const c of conns) { if (!c.alive) c.ws.terminate(); else { c.alive = false; c.ws.ping(); } } }, 25_000).unref();
 function tidy() {
+  sweepParts();
   for (const f of db.all('SELECT id FROM files WHERE message IS NULL AND (used IS NULL OR used = ?) AND at < ?', 'message', Date.now() - DAY)) forget(f.id);
   db.run('DELETE FROM sessions WHERE seen < ?', Date.now() - 60 * DAY);
   db.run('DELETE FROM invites WHERE uses < 1 OR expires < ?', Date.now());

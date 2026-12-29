@@ -12,7 +12,7 @@ services:
       SERVER_ADDRESS: ${SERVER_ADDRESS:?set SERVER_ADDRESS in .env}
       PUBLIC_URL: ${PUBLIC_URL:-}
       INTERNET: ${INTERNET:-0}
-      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-500}
       TRIAL_HTTPS_PORT: 8111
     volumes:
       - ./data:/data

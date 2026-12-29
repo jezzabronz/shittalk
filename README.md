@@ -76,7 +76,7 @@ Microphones, cameras and screen sharing only work over https. To try calls at ho
 | `SERVER_ADDRESS` | Your server's IP address on your network. Needed. | |
 | `PUBLIC_URL` | The https address people open. Used in invite links. | empty |
 | `INTERNET` | `1` once the two ports are forwarded, so calls work from outside | `0` |
-| `MAX_UPLOAD_MB` | The biggest file people can send | `50` |
+| `MAX_UPLOAD_MB` | The biggest file people can send. Big files go in pieces, so Cloudflare's 100 MB limit doesn't matter | `500` |
 | `PORT` | Where your reverse proxy finds it | `8110` |
 | `TRIAL_PORT` | https for trying it at home | `8111` |
 
