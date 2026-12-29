@@ -66,7 +66,7 @@ export function makeCall({ api, changed, toast, live }) {
     } catch { /* no sound, no problem */ }
   };
 
-  call.report = () => live({ t: 'voice', channel: call.state === 'on' ? call.channel : null, muted: call.muted || !!call.hushed || !!prefs.ptt && !call.holding, deaf: call.deaf, video: call.camera, screen: call.screen });
+  call.report = () => live({ t: 'voice', channel: call.state === 'on' ? call.channel : null, muted: call.muted || !!call.hushed || !!prefs.ptt && !call.holding, deaf: call.deaf, video: call.camera, screen: call.screen, rec: !!call.recording });
   const level = p => p.setVolume(call.deaf ? 0 : call.volumes[p.identity] ?? 1);
   const levels = () => call.room?.remoteParticipants.forEach(p => { level(p); p.setVolume(call.deaf ? 0 : call.volumes[p.identity] ?? 1, LK.Track.Source.ScreenShareAudio); });
 
@@ -259,10 +259,12 @@ export function makeCall({ api, changed, toast, live }) {
   addEventListener('blur', () => { if (call.holding && !window.desktop) { call.holding = false; mic(false); } });
 
   const clips = new Map();
-  call.honk = file => {
+  /** Every sound of the call as it is now, with how loud you have it: your microphone as others get it, and everybody else. */
+  call.heard = () => [...(call.micTrack() && !call.muted ? [{ track: call.micTrack(), volume: 1 }] : []), ...[...call.room?.remoteParticipants.values() || []].flatMap(p => [...p.audioTrackPublications.values()].filter(x => x.track?.mediaStreamTrack).map(x => ({ track: x.track.mediaStreamTrack, volume: call.volumes[p.identity] ?? 1 })))];
+  call.honk = async (src, failed) => {
     if (call.deaf) return;
-    const a = clips.get(file) || new Audio('/files/' + file); clips.set(file, a);
-    a.volume = prefs.honks ?? .6; a.currentTime = 0; if (prefs.speaker) a.setSinkId?.(prefs.speaker).catch(() => {}); a.play().catch(() => {});
+    const a = clips.get(src) || new Audio(src); clips.delete(src); clips.set(src, a); if (clips.size > 60) clips.delete(clips.keys().next().value);
+    a.volume = prefs.honks ?? .6; a.currentTime = 0; if (prefs.speaker) a.setSinkId?.(prefs.speaker).catch(() => {}); a.play().catch(e => { if (e.name === 'NotSupportedError') { clips.delete(src); failed?.(); } });
   };
 
   let awake;

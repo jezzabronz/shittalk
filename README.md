@@ -3,6 +3,8 @@
 Chat, voice, video and screen sharing for you and your friends, on your own server. It runs in the browser and can be installed like an app on phones and computers. People join with an invite link.
 
 - Text channels and private messages, with files, reactions, replies and every emoji
+- Record the call, crop it, and post it or put it on the soundboard. Everyone sees when somebody records
+- A soundboard, with hundreds of thousands of online sounds if you add a free key from Freesound (Settings, This place)
 - A synth to play together in a call, on screen, with computer keys or a MIDI keyboard, and to record into loops
 - A chat beside every call, and a search through everything ever said
 - GIFs and stickers, with a free key from KLIPY (Settings, This place)
@@ -113,7 +115,7 @@ Everything is in the `data` folder: accounts, messages, files and keys. Stop the
 
 ## Privacy
 
-Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service. If you turn GIFs on, people's browsers load them straight from KLIPY, which sees their address and what they search for there. The server asks GitHub for the newest Windows app when someone opens that page in Settings.
+Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service. If you turn GIFs on, people's browsers load them straight from KLIPY, which sees their address and what they search for there. Online sounds also load straight from Freesound, which sees people's addresses, while your server does the searching. The server asks GitHub for the newest Windows app when someone opens that page in Settings.
 
 ## Build it yourself
 

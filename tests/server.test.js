@@ -39,7 +39,7 @@ const rest = (ms = 150) => new Promise(r => setTimeout(r, ms));
 let ids, text, voice;
 
 before(async () => {
-  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, RELEASES_URL: 'http://127.0.0.1:18119/', PORT, DATA_DIR: dir, LIVEKIT_URL: 'http://127.0.0.1:1', MAX_UPLOAD_MB: '1', LOOPS_KEPT_MS: '700' } });
+  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, RELEASES_URL: 'http://127.0.0.1:18119/', FREESOUND_URL: 'http://127.0.0.1:18118/', PORT, DATA_DIR: dir, LIVEKIT_URL: 'http://127.0.0.1:1', MAX_UPLOAD_MB: '1', LOOPS_KEPT_MS: '700' } });
   proc.stdout.on('data', d => { out += d; }); proc.stderr.on('data', d => { out += d; });
   for (let i = 0; i < 200 && !/join=/.test(out); i++) await rest(25);
   const first = code(out);
@@ -110,6 +110,20 @@ test('synth notes reach only the others in the call, tidied up', async () => {
   const m = await bob.wait(x => x.t === 'note'); assert.deepEqual(m.n, [60, 67]); assert.equal(m.v, 1); assert.equal(m.user, ids.Ann); assert.ok(m.at > 1e12 && m.first > 1e12); assert.deepEqual(m.s, { k: 0, arp: 0, rate: 8, tone: 0, attack: 0, release: 0, echo: .25, space: 0 });
   owner.say({ t: 'note', on: true, n: [50], v: 1 }); ann.say({ t: 'note', on: true, n: 'all' }); await rest(); assert.equal(bob.got.filter(x => x.t === 'note').length, 1); assert.equal(owner.got.filter(x => x.t === 'note').length, 0); assert.equal(ann.got.filter(x => x.t === 'note').length, 0);
   for (let i = 0; i < 500; i++) ann.say({ t: 'note', on: true, n: [60], v: 1 }); ann.say({ t: 'note', on: false, n: [60] }); await rest(300); assert.ok(bob.got.filter(x => x.t === 'note' && x.on).length <= 401); assert.ok(bob.got.some(x => x.t === 'note' && !x.on), 'letting go still gets through');
+});
+test('online sounds: searched by the server, played from their own address', async () => {
+  const url = n => `https://cdn.freesound.org/previews/414/${n}_6938106-hq.mp3`; let last, asked = 0;
+  const hub = http.createServer((q, r) => { asked++; last = q; if (q.headers.authorization !== 'Token goodkey') { r.writeHead(401); return r.end('{}'); } r.end(JSON.stringify({ next: 'x', results: [{ id: 1, name: 'Air_Horn.wav', username: 'Zed', license: 'http://creativecommons.org/publicdomain/zero/1.0/', duration: 1.6, previews: { 'preview-hq-mp3': url(1) }, url: 'https://freesound.org/s/1/' }, { id: 2, name: 'evil', username: 'x', license: '', duration: 1, previews: { 'preview-hq-mp3': 'https://evil.example/a.mp3' }, url: 'javascript:1' }] })); }); await new Promise(ok => hub.listen(18118, '127.0.0.1', ok));
+  try {
+    assert.equal((await ann.get('/api/web-sounds?q=horn')).status, 400); assert.equal((await ann.call('PATCH', '/api/place', { soundKey: 'goodkey' })).status, 403); assert.equal((await owner.call('PATCH', '/api/place', { soundKey: 'badkey' })).status, 400); assert.equal((await owner.call('PATCH', '/api/place', { soundKey: 'goodkey' })).status, 200);
+    const told = await bob.wait(x => x.t === 'web'); assert.deepEqual(told, { t: 'web', on: true }, 'the key itself stays secret');
+    const r = await ann.get('/api/web-sounds?q=air'); assert.deepEqual(r.sounds, [{ name: 'Air Horn', url: url(1), by: 'Zed', licence: 'CC0', page: 'https://freesound.org/s/1/', long: 1.6 }]); assert.equal(r.more, true); const n = asked; await bob.get('/api/web-sounds?q=AIR'); assert.equal(asked, n, 'remembered for a while'); assert.equal((await nobody.get('/api/web-sounds?q=air')).status, 401);
+    assert.equal((await ann.post('/api/web-sounds', { url: 'https://evil.example/a.mp3', name: 'x' })).status, 400); assert.equal((await ann.post('/api/web-sounds', { url: url(1), name: 'Horn', credit: 'by Zed' })).status, 200); assert.equal((await bob.post('/api/web-sounds', { url: url(1), name: 'Horn' })).status, 409);
+    const s = (await bob.wait(x => x.t === 'sounds' && x.sounds.some(y => y.url))).sounds.find(y => y.url); assert.ok(s.id < 0); assert.equal(s.url, url(1));
+    for (const p of [ann, bob]) p.say({ t: 'voice', channel: voice, rec: p === ann }); await bob.wait(x => x.t === 'voice' && x.voices.some(v => v.user === ids.Ann && v.rec)); bob.got.length = 0; ann.say({ t: 'honk', sound: s.id }); assert.equal((await bob.wait(x => x.t === 'honk')).sound, s.id);
+    bob.got.length = 0; ann.say({ t: 'honk', web: { url: 'https://evil.example/a.mp3', name: 'x' } }); ann.say({ t: 'honk', web: { url: url(5), name: 'Boing' } }); assert.deepEqual((await bob.wait(x => x.t === 'honk')).web, { url: url(5), name: 'Boing' }); assert.equal(bob.got.filter(x => x.t === 'honk').length, 1);
+    assert.equal((await bob.call('DELETE', '/api/sounds/' + s.id)).status, 403); assert.equal((await ann.call('DELETE', '/api/sounds/' + s.id)).status, 200); assert.equal((await ann.call('DELETE', '/api/sounds/' + s.id)).status, 404);
+  } finally { hub.close(); }
 });
 test('every emoji can be used to react', async () => {
   const all = JSON.parse(fs.readFileSync(new URL('../public/emoji.json', import.meta.url))).flatMap(e => [e[0], ...(e[3] || [])]); assert.ok(all.length > 3000, String(all.length));

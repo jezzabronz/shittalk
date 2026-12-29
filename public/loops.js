@@ -141,7 +141,7 @@ export function makeLoops({ say, changed, prefs, call, moved }) {
     for (let i = -BEATS; i < (ticks ? bars * BEATS : 0); i++) clicks.push(click(start + i * bar / BEATS, i % BEATS === 0)); return start;
   }
   loops.count = (bars, ticks) => { const clicks = [], start = countIn(bars, ticks, clicks, true), bpm = state?.bpm || 96; return { start, bpm, beat: barOf(bpm) / BEATS, long: bars * barOf(bpm), cancel() { for (const o of clicks) try { o.stop(); } catch { /* already over */ } } }; };
-  loops.desk = { wake, toCtx: t => toCtx(t), fromCtx: s => fromCtx(s), get ctx() { return ctx; } };   // the synth plays on the same clocks
+  loops.desk = { wake, get out() { return master; }, module: () => (module ||= ctx.audioWorklet.addModule('/loop-worklet.js?v={{v}}').catch(e => { module = null; throw e; })), toCtx: t => toCtx(t), fromCtx: s => fromCtx(s), get ctx() { return ctx; } };   // the synth plays on the same clocks
   const click = (when, high) => { const o = ctx.createOscillator(), g = ctx.createGain(), s = Math.max(ctx.currentTime, toCtx(when)); o.frequency.value = high ? 1500 : 1000; g.gain.setValueAtTime(.35, s); g.gain.exponentialRampToValueAtTime(.001, s + .05); o.connect(g).connect(ctx.destination); o.start(s); o.stop(s + .06); return o; };
   /** Records bars on the beat after a count-in, or (bars 0) anything up to ten seconds until stopped. Returns { ready, stop, cancel }. */
   loops.record = ({ bars, ticks, tell, source }) => {
@@ -150,7 +150,7 @@ export function makeLoops({ say, changed, prefs, call, moved }) {
     const ready = (async () => {
       call.hush(true);
       try {
-        await wake(); module ||= ctx.audioWorklet.addModule('/loop-worklet.js?v={{v}}').catch(e => { module = null; throw e; }); await module;
+        await wake(); await loops.desk.module();
         const own = isIos && !source && call.micTrack();   // an iPhone's one microphone is already busy with the call
         stream = own ? new MediaStream([own.clone()]) : await openSource(source);
         stream.getTracks().forEach(t => { t.enabled = true; });
@@ -194,8 +194,8 @@ export function makeLoops({ say, changed, prefs, call, moved }) {
     const buffer = ctx.createBuffer(1, n, rate); buffer.copyToChannel(cutOut, 0); return { bars: take.bars, bpm: take.bpm, buffer, quiet: top < .008 };
   };
   /** Makes a pad-to-be out of a sound from the soundboard. */
-  loops.borrow = async file => {
-    await wake(); const b = await ctx.decodeAudioData(await (await fetch('/files/' + file)).arrayBuffer()), bpm = state?.bpm || 96, bar = barOf(bpm) / 1000, bars = b.duration <= bar * 1.02 ? 1 : b.duration <= bar * 2.04 ? 2 : 4, raw = new Float32Array(Math.round(bars * bar * RATE));
+  loops.borrow = async src => {
+    await wake(); const b = await ctx.decodeAudioData(await (await fetch(src, { referrerPolicy: 'no-referrer' })).arrayBuffer()), bpm = state?.bpm || 96, bar = barOf(bpm) / 1000, bars = b.duration <= bar * 1.02 ? 1 : b.duration <= bar * 2.04 ? 2 : 4, raw = new Float32Array(Math.round(bars * bar * RATE));
     for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < Math.min(d.length, raw.length); i++) raw[i] += d[i] / b.numberOfChannels; }
     return { bars, bpm, spare: 0, long: bars * bar, raw, borrowed: true };
   };

@@ -95,7 +95,8 @@ const mayEnter = (u, c) => !!c && (c.kind !== 'dm' || c.a === u.id || c.b === u.
 const enter = (u, id) => { const c = channel(id); return mayEnter(u, c) ? c : no(404, 'That channel doesn\'t exist'); };
 const channelView = c => ({ id: c.id, name: c.name, kind: c.kind, pos: c.pos, ...(c.kind === 'dm' && { with: [c.a, c.b] }) });
 const channelsFor = u => db.all(`SELECT * FROM channels WHERE kind != 'dm' OR a = ? OR b = ? ORDER BY pos, id`, u.id, u.id).map(channelView);
-const sounds = () => db.all('SELECT id, name, emoji, file, user FROM sounds ORDER BY name COLLATE NOCASE');
+// Sounds that stay online have negative numbers.
+const sounds = () => [...db.all('SELECT id, name, emoji, file, user FROM sounds'), ...db.all('SELECT -id id, name, emoji, url, credit, user FROM links')].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
 
 function messageViews(rows) {
   return rows.map(m => {
@@ -273,11 +274,12 @@ on('PATCH', '/api/me', async ({ me, body }) => {
   tellUsers();
   return { ok: true };
 });
-on('PATCH', '/api/place', ({ me, body }) => {
+on('PATCH', '/api/place', async ({ me, body }) => {
   admin(me);
   const save = (k, v) => db.run('INSERT INTO settings VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', k, v);
   if (body.name !== undefined) { const name = str(body.name, 40, 'The name'); save('place', name); tell({ t: 'place', name }); }
   if (body.gifKey !== undefined) { const key = str(body.gifKey, 200, 'The key', 0); if (!/^[\w-]*$/.test(key)) no(400, 'That doesn\'t look like a key'); save('gif_key', key); tell({ t: 'gifs', key }); }
+  if (body.soundKey !== undefined) { const key = str(body.soundKey, 200, 'The key', 0); if (!/^\w*$/.test(key)) no(400, 'That doesn\'t look like a key'); found.clear(); if (key) await searchSounds(key, 'horn', 1); save('sound_key', key); tell({ t: 'web', on: !!key }); }
   return { ok: true };
 });
 
@@ -501,7 +503,34 @@ on('POST', '/api/sounds', ({ me, body }) => {
   tell({ t: 'sounds', sounds: sounds() });
   return { ok: true };
 });
+// ---------- Sounds from Freesound ----------
+// The key has to stay secret, so the server does the searching. The sounds themselves go straight from Freesound to everyone's browser.
+const FREESOUND = process.env.FREESOUND_URL || 'https://freesound.org/apiv2/search/text/', found = new Map();
+const webSound = u => typeof u === 'string' && /^https:\/\/cdn\.freesound\.org\/previews\/\d+\/\d+_\d+-[hl]q\.mp3$/.test(u) ? u : no(400, 'That sound can\'t be used here');
+const licence = u => /zero/.test(u) ? 'CC0' : /by-nc/.test(u) ? 'CC BY-NC' : /\/by\//.test(u) ? 'CC BY' : /sampling/.test(u) ? 'Sampling+' : 'see its page';
+async function searchSounds(key, q, page) {
+  const id = JSON.stringify([q.toLowerCase(), page]), old = found.get(id); if (old && Date.now() - old.at < 600_000) return old.out;
+  let r; try { r = await fetch(FREESOUND + '?' + new URLSearchParams({ query: q, filter: 'duration:[0.1 TO 15]', sort: q ? 'score' : 'downloads_desc', fields: 'id,name,username,license,duration,previews,url', page_size: 30, page }), { headers: { authorization: 'Token ' + key }, signal: AbortSignal.timeout(8000) }); } catch { no(502, 'Can\'t reach Freesound right now'); }
+  if (r.status === 401 || r.status === 403) no(400, 'Freesound doesn\'t accept the key set up here'); if (r.status === 429) no(429, 'Freesound\'s limit is used up for now. Try again later.'); if (!r.ok) no(502, 'Freesound isn\'t answering properly. Try again soon.');
+  const m = await r.json().catch(() => no(502, 'Freesound isn\'t answering properly. Try again soon.'));
+  const out = { more: !!m.next, sounds: (m.results || []).flatMap(s => { try { return [{ name: String(s.name).replace(/\.(wav|mp3|ogg|flac|aiff?|m4a)$/i, '').replace(/[_]+/g, ' ').trim().slice(0, 80) || 'Sound', url: webSound(s.previews?.['preview-hq-mp3']), by: String(s.username).slice(0, 60), licence: licence(String(s.license)), page: /^https:\/\/freesound\.org\//.test(s.url) ? s.url : null, long: +s.duration || 0 }]; } catch { return []; } }) };
+  found.set(id, { at: Date.now(), out }); if (found.size > 300) found.delete(found.keys().next().value); return out;
+}
+on('GET', '/api/web-sounds', async ({ me, query }) => {
+  if (searches.hit('u' + me.id)) no(429, 'Slow down a little'); const key = db.setting('sound_key') || no(400, 'Online sounds aren\'t set up here yet');
+  return searchSounds(key, str(query.get('q') ?? '', 100, 'The search', 0), Math.max(1, Math.min(50, +query.get('page') | 0)));
+});
+on('POST', '/api/web-sounds', ({ me, body }) => {
+  if (db.get('SELECT COUNT(*) n FROM links').n >= 300) no(400, 'The soundboard is full');
+  const url = webSound(body.url), name = str(body.name, 24, 'The name'), e = emoji(body.emoji || '🌐'); if (db.get('SELECT 1 FROM links WHERE url = ?', url)) no(409, 'That one is already on the soundboard');
+  db.run('INSERT INTO links (name, emoji, url, credit, user) VALUES (?, ?, ?, ?, ?)', name, e, url, String(body.credit || '').slice(0, 120), me.id); tell({ t: 'sounds', sounds: sounds() });
+  return { ok: true };
+});
 on('DELETE', '/api/sounds/:id', ({ me, args }) => {
+  if (args[0].startsWith('-')) {
+    const s = db.get('SELECT * FROM links WHERE id = ?', int(args[0].slice(1))) || no(404, 'That sound is gone'); if (s.user !== me.id) admin(me);
+    db.run('DELETE FROM links WHERE id = ?', s.id); tell({ t: 'sounds', sounds: sounds() }); return { ok: true };
+  }
   const s = db.get('SELECT * FROM sounds WHERE id = ?', int(args[0])) || no(404, 'That sound is gone');
   if (s.user !== me.id) admin(me);
   db.run('DELETE FROM sounds WHERE id = ?', s.id);
@@ -594,7 +623,7 @@ on('DELETE', '/api/push', ({ me, body }) => { db.run('DELETE FROM push WHERE end
 // ---------- Web server ----------
 const SAFE = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cross-origin-resource-policy': 'same-origin' };
 const GIF_HOSTS = ['static.klipy.com', 'static1.klipy.com', 'static2.klipy.com'];
-const CSP = `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: ${GIF_HOSTS.map(h => 'https://' + h).join(' ')}; media-src 'self' blob:; font-src 'self'; connect-src 'self' https://api.klipy.com; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const CSP = `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: ${GIF_HOSTS.map(h => 'https://' + h).join(' ')}; media-src 'self' blob: https://cdn.freesound.org; font-src 'self'; connect-src 'self' https://api.klipy.com https://cdn.freesound.org; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json', mp3: 'audio/mpeg', wasm: 'application/wasm', json: 'application/json' };
 const PUBLIC = path.join(HERE, 'public');
 const statics = new Map(fs.readdirSync(PUBLIC).filter(n => TYPES[n.split('.').pop()]).map(n => ['/' + n, n]));
@@ -683,7 +712,7 @@ function connected(ws, me) {
   conns.add(c);
   send(c, {
     t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), online: online(), channels: channelsFor(me), unread: unread(me),
-    sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), gifKey: db.setting('gif_key') || '', pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
+    sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), gifKey: db.setting('gif_key') || '', webSounds: !!db.setting('sound_key'), pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
   });
   if (first) tell({ t: 'online', online: online() });
   ws.on('pong', () => { c.alive = true; });
@@ -711,7 +740,7 @@ function heard(c, m) {
       if (ch.kind === 'text') return;
       if (was !== ch.id) for (const x of conns) if (x !== c && x.user.id === c.user.id && x.voice) { x.voice = null; send(x, { t: 'moved' }); }   // one call per person
       const ring = ch.kind === 'dm' && was !== ch.id && ![...conns].some(x => x.voice?.channel === ch.id);
-      c.voice = { channel: ch.id, muted: !!m.muted, deaf: !!m.deaf, video: !!m.video, screen: !!m.screen };
+      c.voice = { channel: ch.id, muted: !!m.muted, deaf: !!m.deaf, video: !!m.video, screen: !!m.screen, rec: !!m.rec };
       if (ring && Date.now() - (c.rang || 0) > 5000) {
         c.rang = Date.now();
         const other = ch.a === c.user.id ? ch.b : ch.a;
@@ -722,10 +751,10 @@ function heard(c, m) {
     } else c.voice = null;
     tellVoices();
   } else if (m.t === 'honk') {
-    const s = c.voice && db.get('SELECT * FROM sounds WHERE id = ?', int(m.sound));
+    const s = c.voice && (m.web ? { web: { url: webSound(m.web.url), name: str(m.web.name, 80, 'The name') } } : m.sound < 0 ? db.get('SELECT id FROM links WHERE id = ?', int(-m.sound)) : db.get('SELECT id FROM sounds WHERE id = ?', int(m.sound)));
     if (!s) return;
     if (honks.hit('u' + c.user.id)) return send(c, { t: 'error', text: "That's enough. Wait a few seconds." });
-    tell({ t: 'honk', sound: s.id, user: c.user.id }, x => x.voice?.channel === c.voice.channel);
+    tell({ t: 'honk', ...(s.web ? { web: s.web } : { sound: m.sound < 0 ? -s.id : s.id }), user: c.user.id }, x => x.voice?.channel === c.voice.channel);
   } else if (m.t === 'note') {   // the synth: notes go to the others in the call, whose apps play them
     const here = c.voice?.channel, now = beatClock(), part = (v, d = 0) => Math.round(Math.max(0, Math.min(1, +v || d)) * 1000) / 1000, s = m.s || {}; if (!here || !Array.isArray(m.n) || (m.on ? notes : noteEnds).hit('u' + c.user.id)) return;
     tell({ t: 'note', user: c.user.id, on: !!m.on, n: [...new Set(m.n.slice(0, 128))].filter(n => Number.isInteger(n) && n >= 0 && n < 128).slice(0, 24), v: part(m.v), at: Math.abs(m.at - now) < 3000 ? +m.at : now, first: Math.abs(m.first - now) < DAY ? +m.first : now,

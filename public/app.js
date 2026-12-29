@@ -1,5 +1,6 @@
 import { makeCall } from '/call.js?v={{v}}';
 import { makeLoops, barOf } from '/loops.js?v={{v}}';
+import { makeClips } from '/clips.js?v={{v}}';
 import { makeSynth, SOUNDS as VOICES, SCALES, KIT, silent, lasts } from '/synth.js?v={{v}}';
 
 // ---------- Small helpers ----------
@@ -71,9 +72,10 @@ const S = { users: new Map(), online: new Set(), channels: [], unread: {}, voice
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 const desktop = window.desktop;   // only there in the Windows app
-const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { if (call.state === 'off' && loops.on) { quietKeys(); synth.stop(); loops.stop(); } loops.level(); synth.level(); drawTop(); drawStage(); drawMe(); tellDesktop(); } } });
+const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { if (call.state === 'off' && clips.on) endClip(); if (call.state === 'off' && loops.on) { quietKeys(); synth.stop(); loops.stop(); } loops.level(); synth.level(); drawTop(); drawStage(); drawMe(); tellDesktop(); } } });
 const loops = makeLoops({ say, prefs: call.prefs, call, changed: () => drawDeck(), moved: () => synth.retime() });
 const synth = makeSynth({ say, loops, prefs: call.prefs, call, lit: () => lightKeys() });
+const clips = makeClips({ loops, synth, call, changed: () => drawStage(), full: () => endClip() });
 let told; const tellDesktop = () => { if (!desktop) return; const now = { on: call.state === 'on', muted: call.muted, deaf: call.deaf }; if (JSON.stringify(now) !== told) { told = JSON.stringify(now); desktop.state(now); } };
 const user = id => S.users.get(id) || { id, name: 'Someone', hue: 0, role: 'member' };
 const chan = id => S.channels.find(c => c.id === id);
@@ -102,7 +104,7 @@ const heard = {
   ready(m) {
     const again = !!S.me; retry = 0;
     if (S.version && S.version !== m.version && call.state === 'off') return location.reload();
-    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), users: new Map(m.users.map(u => [u.id, u])) });
+    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), users: new Map(m.users.map(u => [u.id, u])) });
     $('#gate').hidden = true; $('#gate').replaceChildren(); $('#app').hidden = false; S.logs.clear();
     say({ t: 'visible', on: !document.hidden }); if (call.state === 'on') call.report();
     drawAll();
@@ -124,11 +126,11 @@ const heard = {
   users(m) { S.users = new Map(m.users.map(u => [u.id, u])); Object.assign(S.me, S.users.get(S.me.id)); drawAll(); drawLog('keep'); },
   online(m) { S.online = new Set(m.online); drawLists(); drawPeople(); },
   channels(m) { S.channels = m.channels; if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
-  voice(m) { S.voices = m.voices; drawLists(); drawStage(); },
+  voice(m) { const was = S.voices; for (const v of m.voices) if (v.rec && v.user !== S.me.id && v.channel === call.channel && !was.some(x => x.user === v.user && x.rec)) toast(`${user(v.user).name} is recording the call`); S.voices = m.voices; drawLists(); drawStage(); },
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
   loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, note(m) { synth.note(m); }, clock(m) { loops.clock(m); },
-  place(m) { S.place = m.name; drawLists(); }, gifs(m) { S.gifKey = m.key; },
-  honk(m) { const s = S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(s.file); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
+  place(m) { S.place = m.name; drawLists(); }, gifs(m) { S.gifKey = m.key; }, web(m) { S.webSounds = m.on; },
+  honk(m) { const s = m.web ? { ...m.web, emoji: '🌐' } : S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(srcOf(s), () => m.user === S.me.id && toast('That sound isn\'t online any more')); clips.honk(srcOf(s)); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
   ring(m) { if (call.channel === m.channel) return; desktop?.popup({ title: `${user(m.user).name} is calling`, text: 'Click to open the chat and answer.', channel: m.channel }); const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; call.blip(660, 880, 660, 880); },
   moved() { if (call.state !== 'off') call.leave(); },
   error(m) { toast(m.text); },
@@ -145,7 +147,7 @@ function drawLists() {
     const n = S.unread[c.id], dm = c.kind === 'dm', inside = S.voices.filter(v => v.channel === c.id);
     return [h('button.chan', { class: [c.id === S.here && 'here', n && 'new', inside.length && 'busy'].filter(Boolean).join(' '), 'aria-current': c.id === S.here ? 'page' : null, onclick: () => { open(c.id); if (c.kind === 'voice' && call.channel !== c.id && !touch) call.join(c.id); } },
       dm ? face(mate(c), 28, S.online.has(mate(c).id)) : icon(c.kind === 'voice' ? 'volume-2' : 'hash'), h('span', null, title(c)), n && h('i.count', { 'aria-label': n + ' unread' }, n > 99 ? '99+' : String(n))),
-    ...inside.map(v => h('div.incall', { 'data-voice': v.user }, face(user(v.user), 24), h('span', null, user(v.user).name), v.screen && icon('monitor-up'), v.video && icon('video'), v.deaf ? icon('headphone-off') : v.muted && icon('mic-off')))];
+    ...inside.map(v => h('div.incall', { 'data-voice': v.user }, face(user(v.user), 24), h('span', null, user(v.user).name), v.rec && h('i.rec', { title: 'Recording the call' }), v.screen && icon('monitor-up'), v.video && icon('video'), v.deaf ? icon('headphone-off') : v.muted && icon('mic-off')))];
   };
   const part = (name, list, add) => [h('h2', null, name, add), ...list.flatMap(row)];
   const kinds = k => S.channels.filter(c => c.kind === k), plus = (label, go) => tap('plus', label, go);
@@ -442,10 +444,10 @@ function drawStage() {
   for (const w of want) {
     let t = tiles.get(w.key); const u = user(+w.p.identity);
     if (!t) { t = h('div.tile.arrive', { onanimationend: e => e.currentTarget.classList.remove('arrive'), class: w.screen ? 'screen' : '', 'data-who': w.screen ? null : w.p.identity }); tiles.set(w.key, t); }
-    const muted = w.v?.muted, state = [w.track?.sid || w.track?.mediaStreamID, u.name, u.hue, u.avatar, muted, w.v?.deaf, S.big === w.key, call.back].join();
+    const muted = w.v?.muted, state = [w.track?.sid || w.track?.mediaStreamID, u.name, u.hue, u.avatar, muted, w.v?.deaf, w.v?.rec, S.big === w.key, call.back].join();
     if (t.state !== state) {
       t.state = state; const v = w.track ? t.track === w.track ? t.querySelector('video') : w.track.attach() : null; if (t.track && t.track !== w.track) t.track.detach().forEach(x => x.remove()); t.track = w.track; if (v) { v.muted = true; v.playsInline = true; }
-      t.replaceChildren(...[v || face(u), h('span.cap', null, !w.screen && (w.v?.deaf ? icon('headphone-off') : muted && icon('mic-off')), w.screen ? `${w.own ? 'Your' : u.name + '\'s'} screen` : u.name),
+      t.replaceChildren(...[v || face(u), h('span.cap', null, !w.screen && w.v?.rec && h('i.rec', { title: 'Recording the call' }), !w.screen && (w.v?.deaf ? icon('headphone-off') : muted && icon('mic-off')), w.screen ? `${w.own ? 'Your' : u.name + '\'s'} screen` : u.name),
         tap('maximize-2', w.track ? 'Full screen' : 'Make bigger', e => { e.stopPropagation(); if (w.track) (t.requestFullscreen ? document.fullscreenElement ? document.exitFullscreen() : t.requestFullscreen() : v.webkitEnterFullscreen?.()); else focusOn(w.key); }, { class: 'grow' })].filter(Boolean));
       t.classList.toggle('mirror', w.own && !w.screen && !call.back); t.onclick = () => focusOn(w.key);
     }
@@ -457,7 +459,8 @@ function drawStage() {
   const b = (i, label, go, cls, pressed) => h('button', { type: 'button', title: label, 'aria-label': label, class: cls || '', 'aria-pressed': pressed == null ? null : String(!!pressed), onclick: go }, icon(i));
   const ptt = call.prefs.ptt, open = ptt && call.holding && !call.muted, gap = () => h('i'), deck = (k, i, label) => b(i, label, () => { S.deck = S.deck === k ? null : k; drawStage(); }, S.deck === k ? 'on' : '', S.deck === k);
   const pill = call.hushed ? ['Recording. The call can\'t hear you.', 'circle'] : ptt && [call.muted ? 'Muted' : open ? 'Talking' : `Hold ${ptt} to talk`, open ? 'mic' : 'mic-off'];
-  fill(bar, pill && h('p.hold', { class: open && !call.hushed ? 'live' : '' }, icon(pill[1]), pill[0]), call.silent && h('button.btn.zing', { onclick: () => { call.unblock(); } }, 'Turn on sound'), h('div.dock', null, ...[
+  const others = S.voices.filter(v => v.rec && v.channel === call.channel && v.user !== S.me.id).map(v => user(v.user).name);
+  fill(bar, clips.on && h('p.hold.taping', { role: 'status' }, h('i.rec'), h('span', null, 'Recording ', h('b', { id: 'taped' }, spell(clips.seconds)), '. Everyone can see that you are.'), h('button.btn', { type: 'button', onclick: endClip }, icon('square'), 'Stop')), others.length > 0 && h('p.hold.taping', { role: 'status' }, h('i.rec'), `${others.join(' and ')} ${others.length > 1 ? 'are' : 'is'} recording the call`), pill && h('p.hold', { class: open && !call.hushed ? 'live' : '' }, icon(pill[1]), pill[0]), call.silent && h('button.btn.zing', { onclick: () => { call.unblock(); } }, 'Turn on sound'), h('div.dock', null, ...[
     b(call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', () => call.mute(), 'main' + (call.muted ? ' off' : ''), call.muted), b(call.deaf ? 'headphone-off' : 'headphones', call.deaf ? 'Hear again' : 'Stop hearing', () => call.deafen(), call.deaf ? 'off' : '', call.deaf), gap(),
     b(call.camera ? 'video' : 'video-off', call.camera ? 'Turn camera off' : 'Turn camera on', () => call.video(), call.camera ? 'on' : '', call.camera), touch && call.camera && b('camera', 'Switch camera', () => call.facing()), call.canShare && b(call.screen ? 'monitor-off' : 'monitor-up', call.screen ? 'Stop sharing' : 'Share your screen', () => call.screen ? call.share() : shareSheet(), call.screen ? 'on' : '', call.screen), gap(),
     deck('sounds', 'megaphone', 'Soundboard'), deck('loops', 'repeat', 'Loops'), deck('synth', 'piano', 'Synth'), gap(), b('phone-off', 'Leave', () => call.leave(), 'leave')].filter(Boolean)));
@@ -492,7 +495,8 @@ function drawDeck() {
   box.querySelector('.deckbody').scrollTop = top || 0; if (focus) box.querySelector(`[data-k="${focus}"]`)?.focus({ preventScroll: true });
   if (S.deck === 'loops') { box.querySelectorAll('canvas').forEach(c => { const p = loops.state?.pads.find(x => x.id === +c.dataset.pad); if (p) wave(c, loops.sound(p)); }); animate(); }
 }
-const soundsView = () => h('div.pads', null, S.sounds.map(s => h('div.padbox', null, h('button.pad', { 'data-k': 's' + s.id, onclick: () => say({ t: 'honk', sound: s.id }) }, h('i', null, s.emoji), s.name), (s.user === S.me.id || isAdmin()) && tap('x', 'Delete ' + s.name, async () => { if (await sure(`Delete ${s.name}?`, 'It disappears for everyone.', 'Delete')) attempt(() => api('DELETE', '/sounds/' + s.id)); }))), h('button.pad', { onclick: newSound }, icon('plus'), 'Add a sound'));
+const srcOf = s => s.url || '/files/' + s.file, spell = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const soundsView = () => h('div.pads', null, h('button.pad', { 'data-k': 'rec', class: clips.on ? 'taping' : '', onclick: () => clips.on ? endClip() : clipSheet() }, clips.on ? icon('square') : icon('circle'), clips.on ? 'Stop recording' : 'Record the call'), h('button.pad', { 'data-k': 'web', onclick: webSheet }, icon('globe'), 'Find sounds online'), clips.last && !clips.on && h('button.pad', { 'data-k': 'last', onclick: () => cropSheet(clips.last) }, icon('scissors'), 'Your last recording'), S.sounds.map(s => h('div.padbox', null, h('button.pad', { 'data-k': 's' + s.id, title: s.credit || '', onclick: () => say({ t: 'honk', sound: s.id }) }, h('i', null, s.emoji), s.name), (s.user === S.me.id || isAdmin()) && tap('x', 'Delete ' + s.name, async () => { if (await sure(`Delete ${s.name}?`, 'It disappears for everyone.', 'Delete')) attempt(() => api('DELETE', '/sounds/' + s.id)); }))), h('button.pad', { onclick: newSound }, icon('plus'), 'Add a sound'));
 let lastSent = 0, sendLater;
 const gently = m => { clearTimeout(sendLater); const go = () => { lastSent = Date.now(); say(m); }, left = 130 - (Date.now() - lastSent); if (left <= 0) go(); else sendLater = setTimeout(go, left); };
 const lengthOf = p => p.bars ? `${p.bars} bar${p.bars > 1 ? 's' : ''}` : 'plays once';
@@ -557,7 +561,7 @@ function recordPad(slot, given) {
     return [sources(), h('div.lengths', null, [[0, 'Snippet', 'plays once'], [1, '1 bar', 'loops'], [2, '2 bars', 'loops'], [4, '4 bars', 'loops']].map(([n, t, s]) => h('button', { 'aria-pressed': String(bars === n), onclick: () => { bars = n; call.set('loopBars', n); d.redraw(); } }, t, h('small', null, s)))),
       h('p.hint', null, bars ? `You get a count of four, then ${(bars * barOf(loops.state?.bpm || 96) / 1000).toFixed(1)} seconds to make a noise. With a microphone, wear headphones, or it records the loops too.` : 'Up to ten seconds, no count. Silence at both ends is trimmed off.'),
       bars > 0 && h('label.tick', null, h('input', { type: 'checkbox', checked: !!call.prefs.loopTicks, onchange: e => call.set('loopTicks', e.target.checked) }), 'Keep clicking while I record'), h('button.btn.zing', { onclick: go }, icon('circle'), 'Record'),
-      S.sounds.length > 0 && h('label', null, 'Or loop something from the soundboard', h('select', { onchange: e => { const s = S.sounds.find(x => x.id === +e.target.value); if (s) attempt(async () => { take = await loops.borrow(s.file); rest(); name = s.name; hear(); step = 'done'; d.redraw(); }); } }, h('option', { value: '' }, 'Choose a sound'), S.sounds.map(s => h('option', { value: s.id }, `${s.emoji} ${s.name}`))))];
+      S.sounds.length > 0 && h('label', null, 'Or loop something from the soundboard', h('select', { onchange: e => { const s = S.sounds.find(x => x.id === +e.target.value); if (s) attempt(async () => { take = await loops.borrow(srcOf(s)); rest(); name = s.name; hear(); step = 'done'; d.redraw(); }); } }, h('option', { value: '' }, 'Choose a sound'), S.sounds.map(s => h('option', { value: s.id }, `${s.emoji} ${s.name}`))))];
   }, 'recorder');
   const redraw = d.redraw; d.redraw = () => { redraw(); const c = d.querySelector('.wave'); if (c) wave(c, made.buffer); };
   async function go() {
@@ -575,9 +579,70 @@ function recordPad(slot, given) {
   d.done = () => { navigator.mediaDevices.removeEventListener('devicechange', look); rest(); job?.cancel(); cancelAnimationFrame(frame); loops.preview(null); };
 }
 
+// ---------- Recording the call ----------
+function clipSheet() {
+  const d = sheet('Record the call', () => [h('p', null, `This records everyone\'s voice, for up to ${clips.MOST / 60} minutes. Everyone in the call can see that you are recording.`), h('label.tick', null, h('input', { type: 'checkbox', checked: call.prefs.clipExtras !== false, onchange: e => call.set('clipExtras', e.target.checked) }), 'Include the soundboard, loops and synth'),
+    h('p.hint', null, 'Afterwards you can crop it, then post it, save it to the soundboard or download it. Nothing is saved until you choose.'), h('button.btn.zing', { onclick: () => { d.close(); attempt(() => clips.start(call.prefs.clipExtras !== false)); } }, icon('circle'), 'Start recording')]);
+}
+async function endClip() { const c = await clips.stop(); if (c) cropSheet(c); }
+setInterval(() => { const e = $('#taped'); if (e) e.textContent = spell(clips.seconds); }, 250);
+function cropSheet(clip) {
+  let a = 0, b = clip.long, from = 0, to = clip.long, frame; const LEAST = Math.min(.1, clip.long), sound = new Audio(URL.createObjectURL(clips.cut(clip, 0, clip.long))), time = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+  if (call.prefs.speaker) sound.setSinkId?.(call.prefs.speaker).catch(() => {});
+  const canvas = h('canvas', { width: 1000, height: 220 }), head = h('i.head'), grab = (name, get, set) => h('button.grab', { type: 'button', role: 'slider', 'aria-label': name, 'data-end': name, 'aria-valuemin': 0, 'aria-valuemax': +clip.long.toFixed(2), onkeydown: e => { const by = { ArrowLeft: -.05, ArrowDown: -.05, ArrowRight: .05, ArrowUp: .05 }[e.key]; if (!by) return; e.preventDefault(); set(get() + by * (e.shiftKey ? 20 : 1)); show(); } });
+  const setA = t => { a = Math.max(0, Math.min(b - LEAST, t)); stop(); }, setB = t => { b = Math.min(clip.long, Math.max(a + LEAST, t)); stop(); }, left = grab('Start', () => a, setA), right = grab('End', () => b, setB), dimL = h('i.dim'), dimR = h('i.dim'), says = h('span', { role: 'status' }), box = h('div.crop', null, canvas, dimL, dimR, head, left, right);
+  const play = h('button.btn', { type: 'button', onclick: () => sound.paused ? start() : stop() }), zoom = h('button.btn', { type: 'button', onclick: () => { if (to - from < clip.long - .01) { from = 0; to = clip.long; } else { const more = (b - a) * .1; from = Math.max(0, a - more); to = Math.min(clip.long, b + more); } paint(); show(); } });
+  const name = h('input', { name: 'name', maxLength: 60, value: 'Clip from ' + new Date().toLocaleDateString([], { day: 'numeric', month: 'short' }), 'aria-label': 'Name' }), face = h('input', { name: 'emoji', value: '🎙️', maxLength: 16, 'aria-label': 'Emoji for the soundboard' }), why = h('p.hint'), where = chan(clip.channel);
+  const out = () => clips.cut(clip, a, b), weight = () => 44 + (b - a) * clip.rate * 2, called = () => name.value.trim() || 'Clip';
+  const save = (text, glyph, work, cls = '') => h('button.btn', { type: 'button', class: cls, onclick: async e => { const me = e.currentTarget; stop(); me.disabled = true; await attempt(work); me.disabled = false; show(); } }, glyph, text);
+  const post = save(where ? `Post in ${where.kind === 'dm' ? '' : '#'}${title(where)}` : 'Post', icon('send-horizontal'), async () => { const f = await upload(out(), called() + '.wav').done, r = await api('POST', `/channels/${clip.channel}/messages`, { text: '', files: [f.id] }); heard.message({ message: r.message }); toast('Posted'); }, 'zing');
+  const board = save('Add to the soundboard', icon('megaphone'), async () => { const f = await upload(out(), called() + '.wav').done; await api('POST', '/sounds', { name: called().slice(0, 24), emoji: face.value, file: f.id }); toast('It\'s on the soundboard'); });
+  const down = save('Download', icon('download'), async () => { const url = URL.createObjectURL(out()); h('a', { href: url, download: called().replace(/[\\/:*?"<>|]/g, '') + '.wav' }).click(); setTimeout(() => URL.revokeObjectURL(url), 60_000); });
+  function stop() { sound.pause(); cancelAnimationFrame(frame); head.hidden = true; play.replaceChildren(icon('play'), 'Play'); }
+  function start() { sound.currentTime = a; sound.play().catch(() => {}); play.replaceChildren(icon('square'), 'Stop'); head.hidden = false; const step = () => { if (sound.currentTime >= b || sound.ended) return stop(); head.style.left = at(sound.currentTime) + '%'; frame = requestAnimationFrame(step); }; step(); }
+  const at = t => Math.max(0, Math.min(100, (t - from) / (to - from) * 100));
+  function show() {
+    left.style.left = at(a) + '%'; right.style.left = at(b) + '%'; dimL.style.cssText = `left:0;width:${at(a)}%`; dimR.style.cssText = `right:0;width:${100 - at(b)}%`; left.setAttribute('aria-valuenow', a.toFixed(2)); right.setAttribute('aria-valuenow', b.toFixed(2)); left.setAttribute('aria-valuetext', time(a)); right.setAttribute('aria-valuetext', time(b));
+    says.textContent = `${time(a)} to ${time(b)}, ${(b - a).toFixed(1)} seconds`; zoom.replaceChildren(icon('search'), to - from < clip.long - .01 ? 'Show it all' : 'Zoom in'); zoom.disabled = to - from >= clip.long - .01 && b - a > clip.long * .85;
+    board.disabled = weight() > S.maxSound; post.disabled = !where || weight() > S.maxFile; const most = Math.floor((S.maxSound - 44) / clip.rate / 2); why.textContent = [clip.quiet && 'That recording is almost silent.', board.disabled && `The soundboard takes up to ${most} seconds. Crop it to fit.`].filter(Boolean).join(' '); why.hidden = !why.textContent;
+  }
+  function paint() {
+    const g = canvas.getContext('2d'), n = 200, step = (to - from) * clip.rate / n, first = from * clip.rate, jump = Math.max(1, step / 400 | 0); g.clearRect(0, 0, 1000, 220); g.fillStyle = getComputedStyle(canvas).color;
+    for (let i = 0; i < n; i++) { let top = 0; for (let k = first + i * step | 0, e = first + (i + 1) * step; k < e; k += jump) top = Math.max(top, Math.abs(clip.data[k] || 0)); const tall = Math.max(3, top * 210); g.beginPath(); g.roundRect(i * 5 + 1, (220 - tall) / 2, 3, tall, 1.5); g.fill(); }
+  }
+  // Anywhere on the picture works: the nearer end moves.
+  box.onpointerdown = e => {
+    if (e.button > 0) return; e.preventDefault(); box.setPointerCapture(e.pointerId); const time = x => { const r = box.getBoundingClientRect(); return from + Math.max(0, Math.min(1, (x - r.left) / r.width)) * (to - from); };
+    const t = time(e.clientX), end = e.target.closest('.grab')?.dataset.end || (Math.abs(t - a) < Math.abs(t - b) ? 'Start' : 'End'), move = x => { (end === 'Start' ? setA : setB)(time(x)); show(); }; (end === 'Start' ? left : right).focus(); if (!e.target.closest('.grab')) move(e.clientX);
+    box.onpointermove = m => move(m.clientX); box.onpointerup = box.onpointercancel = () => { box.onpointermove = null; };
+  };
+  const d = sheet('Crop your recording', () => [box, h('p.hint.times', null, says), h('div.line', null, play, zoom), h('div.line.names', null, face, name), why, h('div.line', null, post, board, down), h('p.hint', null, 'Drag the ends to keep the part you want. You can save more than one part. It stays under Sounds until you record again or reload.')], 'cropper');
+  d.done = () => { stop(); URL.revokeObjectURL(sound.src); drawStage(); }; stop(); paint(); show();
+}
+
+// ---------- Sounds from online ----------
+function webSheet() {
+  if (!S.webSounds) return sheet('Sounds from online', d => isAdmin() ? [h('p', null, 'Search hundreds of thousands of short sounds on Freesound and play them to everyone. Nothing is stored here. It needs a free key from you, once, for everyone.'), h('button.btn.zing', { onclick: () => { d.close(); settings('place'); } }, 'Set it up')] : [h('p', null, 'Online sounds aren\'t set up here yet. An admin can turn them on under Settings, This place.')]);
+  let page = 1, turn = 0, more = false, busy = false, later, own; const list = h('div.webs'), body = h('div.scroll', { onscroll: () => { if (more && !busy && body.scrollHeight - body.scrollTop - body.clientHeight < 400) load(true); } }, list);
+  const q = h('input', { type: 'search', placeholder: 'Search Freesound', 'aria-label': 'Search Freesound', maxLength: 100, oninput: () => { clearTimeout(later); later = setTimeout(load, 350); } }), pick = t => h('button', { type: 'button', onclick: () => { q.value = t; load(); } }, t);
+  const quiet = () => { own?.pause(); own = null; };
+  const row = s => h('div.web', null, h('button.pad', { type: 'button', title: 'Play it to everyone in the call', onclick: () => { quiet(); if (call.state !== 'on') return toast('Join a call to play it to everyone'); say({ t: 'honk', web: { url: s.url, name: s.name } }); } }, h('span', null, h('b', null, s.name), h('small', null, `${s.long.toFixed(1)} s, by ${s.by}, ${s.licence}`))),
+    tap('headphones', 'Listen, just you', () => { const same = own?.src === s.url; quiet(); if (same) return; own = new Audio(s.url); own.volume = call.prefs.honks ?? .6; own.onended = () => { own = null; }; if (call.prefs.speaker) own.setSinkId?.(call.prefs.speaker).catch(() => {}); own.play().catch(() => toast('Couldn\'t play that one')); }),
+    tap('plus', 'Keep it on the soundboard', () => { const k = sheet('Keep this sound', () => h('form', { style: { display: 'grid', gap: '14px' }, onsubmit: e => { e.preventDefault(); const f = e.target; attempt(async () => { await api('POST', '/web-sounds', { url: s.url, name: f.name.value, emoji: f.emoji.value, credit: `${s.name}, by ${s.by} on Freesound (${s.licence})` }); toast('It\'s on the soundboard'); k.close(); }); } }, h('label', null, 'Name', h('input', { name: 'name', value: s.name.slice(0, 24), required: true, maxLength: 24 })), h('label', null, 'Emoji', h('input', { name: 'emoji', value: '🌐', required: true, maxLength: 16 })), h('button.btn.zing', null, 'Keep it'))); }),
+    s.page && h('a.ghost', { href: s.page, target: '_blank', rel: 'noopener noreferrer', title: 'Its page on Freesound', 'aria-label': 'Its page on Freesound' }, icon('link')));
+  async function load(next) {
+    next = next === true; const mine = next ? turn : ++turn; page = next ? page + 1 : 1; busy = true;
+    try { const r = await api('GET', '/web-sounds?' + new URLSearchParams({ q: q.value.trim(), page })); if (mine !== turn || !d.open) return; more = r.more; if (!next) { list.replaceChildren(); body.scrollTop = 0; } list.append(...r.sounds.map(row)); if (!list.children.length) list.append(h('p.hint', null, 'Nothing like that. Try fewer words.')); }
+    catch (e) { if (mine === turn && d.open && !next) list.replaceChildren(h('p.bad', null, e.message)); more = false; } finally { if (mine === turn) busy = false; }
+  }
+  const d = sheet('Sounds from online', () => [q, h('div.chips', null, ['air horn', 'fart', 'boing', 'crickets', 'drum roll', 'sad trombone', 'applause', 'scream', 'cow', 'glass smash'].map(pick)), body, h('p.hint', null, 'From Freesound. Pressing a sound plays it to everyone in the call.')], 'picker webbing'); d.done = quiet; load(); if (!touch) q.focus();
+}
+
 // ---------- The synth ----------
 const band = () => synth.people(new Set(call.channel ? S.voices.filter(v => v.channel === call.channel && v.user !== S.me?.id).map(v => v.user) : []));
 const NOTES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'], ROWS = ['Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8', 'KeyQ KeyW KeyE KeyR KeyT KeyY KeyU KeyI', 'KeyA KeyS KeyD KeyF KeyG KeyH KeyJ KeyK', 'KeyZ KeyX KeyC KeyV KeyB KeyN KeyM Comma'].map(r => r.split(' '));
+// On a piano, the bottom two rows of the keyboard are the first octave and the top two are the second.
+const WHITES = 'KeyZ KeyX KeyC KeyV KeyB KeyN KeyM KeyQ KeyW KeyE KeyR KeyT KeyY KeyU KeyI'.split(' '), BLACKS = ['KeyS', 'KeyD', null, 'KeyG', 'KeyH', 'KeyJ', null, 'Digit2', 'Digit3', null, 'Digit5', 'Digit6', 'Digit7', null];
 const KNOBS = [['tone', 'Brightness'], ['attack', 'Fade in'], ['release', 'Fade out'], ['echo', 'Echo'], ['space', 'Space']];
 let keys, taking, midi;   // the pads on screen, the recording being made, and the MIDI keyboard
 const keySet = () => ({ k: 0, key: 0, scale: 'Minor pentatonic', arp: 0, rate: 8, bars: 2, snap: 16, tunes: {}, octs: {}, ...call.prefs.synth });
@@ -612,7 +677,7 @@ function greyKeys() {
   keys.why.textContent = Object.keys(tips).filter(k => why.has(k)).map(k => tips[k]).join(' '); keys.why.hidden = !why.size;
   const drums = !!VOICES[set.k].drums, oct = set.octs[set.k] ?? VOICES[set.k].oct, off = (e, no, reason) => { if (!e) return; const box = e.closest('label') || e; e.disabled = no; box.classList.toggle('greyed', no); if (no) { box.was ??= box.title; box.title = reason; } else if (box.was !== undefined) { box.title = box.was; delete box.was; } };
   const one = q => keys.el.querySelector(q); for (const l of ['Key', 'Scale']) off(one(`select[aria-label="${l}"]`), drums, 'Drums have no notes to choose'); off(one('select[aria-label=Speed]'), !set.arp, 'Choose an arpeggio first');
-  off(one('[data-do=chords]'), drums, 'Drums have no chords'); off(one('[data-do=hold]'), !lasts(set.k) && !set.arp, 'This sound ends by itself. Hold works with it once an arpeggio is on.'); off(one('[data-knob=attack]'), drums, 'Drums have no fade in');
+  off(one('[data-do=piano]'), drums, 'Drums are played on pads'); off(one('[data-do=chords]'), drums, 'Drums have no chords'); off(one('[data-do=hold]'), !lasts(set.k) && !set.arp, 'This sound ends by itself. Hold works with it once an arpeggio is on.'); off(one('[data-knob=attack]'), drums, 'Drums have no fade in');
   off(one('.octave [aria-label=Lower]'), drums || oct <= 0, 'As low as it goes'); off(one('.octave [aria-label=Higher]'), drums || oct >= 6, 'As high as it goes'); one('.octave').classList.toggle('greyed', drums);
 }
 function synthView() {
@@ -622,15 +687,22 @@ function synthView() {
   const again = o => { quietKeys(); setKeys(o); draw(); }, toggle = (k, t, note) => h('button.btn', { type: 'button', title: note, 'data-do': k, 'aria-pressed': String(!!keySet()[k]), onclick: e => { if (k === 'hold') { quietKeys(); setKeys({ hold: !keySet().hold }); e.currentTarget.setAttribute('aria-pressed', String(keySet().hold)); } else again({ [k]: !keySet()[k] }); } }, t);
   function draw() {
     const s = keySet(), sound = VOICES[s.k], oct = s.octs[s.k] ?? sound.oct, scale = SCALES[s.scale] || SCALES.Minor, now = soundNow();
-    fill(desk, pickOne('Sound', VOICES.map((v, i) => [i, v.name]), s.k, v => again({ k: +v })),
+    fill(desk, h('div.seg.look', null, [['pads', 'Pads'], ['piano', 'Piano']].map(([k, t]) => h('button', { type: 'button', 'data-do': k, 'aria-pressed': String((s.look === 'piano' && !sound.drums) === (k === 'piano')), onclick: () => again({ look: k }) }, t))), pickOne('Sound', VOICES.map((v, i) => [i, v.name]), s.k, v => again({ k: +v })),
       [pickOne('Key', NOTES.map((n, i) => [i, n]), s.key, v => again({ key: +v })), pickOne('Scale', Object.keys(SCALES).map(n => [n, n]), s.scale, v => again({ scale: v })),
         h('span.octave', null, tap('minus', 'Lower', () => again({ octs: { ...s.octs, [s.k]: Math.max(0, oct - 1) } })), h('span', null, `Octave ${oct}`), tap('plus', 'Higher', () => again({ octs: { ...s.octs, [s.k]: Math.min(6, oct + 1) } })))],
       pickOne('Arpeggio', [[0, 'Off'], [1, 'Up'], [2, 'Down'], [3, 'Up and down']], s.arp, v => setKeys({ arp: +v })), pickOne('Speed', [[4, 'Beats'], [8, 'Half beats'], [16, 'Quarter beats']], s.rate, v => setKeys({ rate: +v })),
       toggle('chords', 'Chords', 'One pad plays three notes'), toggle('hold', 'Hold', 'Notes keep sounding until you play the next ones'), navigator.requestMIDIAccess && h('button.btn', { type: 'button', 'aria-pressed': String(!!midi), title: 'Play with a MIDI keyboard', onclick: useMidi }, 'MIDI'), who);
     const wide = sound.drums ? 4 : 8, row = scale.length < 8 ? scale.length : 8, base = 12 * (oct + 1) + s.key, note = d => base + 12 * Math.floor(d / scale.length) + scale[d % scale.length];
-    keys.pads = (sound.drums ? ROWS.slice(1, 3) : ROWS).flatMap((codes, r, all) => codes.slice(0, wide).map((code, c) => {
+    const piano = s.look === 'piano' && !sound.drums, label = code => code === 'Comma' ? ',' : code.slice(-1); grid.classList.toggle('piano', piano);
+    if (piano) {
+      const n = innerWidth > 760 ? 15 : 8, low = 12 * (oct + 1), step = x => ((x - s.key) % 12 + 12) % 12;
+      const chord = x => { const d = scale.indexOf(step(x)); return !s.chords ? [x] : d < 0 || scale.length > 11 ? [x, x + 4, x + 7] : [0, 2, 4].map(k => x - scale[d] + 12 * Math.floor((d + k) / scale.length) + scale[(d + k) % scale.length]); };
+      const make = (x, code, cls, left) => { const b = h('button.key', { type: 'button', tabIndex: -1, class: `${cls}${scale.includes(step(x)) && scale.length < 12 ? ' fits' : ''}${step(x) === 0 ? ' root' : ''}`, style: left == null ? {} : { left: left + '%', width: 62 / n + '%' } }, h('b', null, cls === 'white' ? NOTES[x % 12] : ''), !touch && h('small', null, label(code))); b.notes = chord(x); b.code = code; return b; };
+      const whites = WHITES.slice(0, n).map((code, i) => make(low + 12 * Math.floor(i / 7) + [0, 2, 4, 5, 7, 9, 11][i % 7], code, 'white')), blacks = BLACKS.slice(0, n - 1).flatMap((code, i) => code ? [make(low + 12 * Math.floor(i / 7) + [1, 3, 0, 6, 8, 10][i % 7], code, 'black', (i + 1 - .31) / n * 100)] : []);
+      keys.pads = [...whites, ...blacks];
+    } else keys.pads = (sound.drums ? ROWS.slice(1, 3) : ROWS).flatMap((codes, r, all) => codes.slice(0, wide).map((code, c) => {
       const d = (all.length - 1 - r) * row + c, notes = (sound.drums ? [KIT[r * 4 + c][0]] : !s.chords ? [note(d)] : s.scale === 'Every note' ? [note(d), note(d) + 4, note(d) + 7] : [note(d), note(d + 2), note(d + 4)]);
-      const b = h('button.key', { type: 'button', tabIndex: -1, class: !sound.drums && d % scale.length === 0 ? 'root' : '' }, h('b', null, sound.drums ? KIT[r * 4 + c][1] : NOTES[notes[0] % 12]), !touch && h('small', null, code === 'Comma' ? ',' : code.slice(-1))); b.notes = notes; b.code = code; return b;
+      const b = h('button.key', { type: 'button', tabIndex: -1, class: !sound.drums && d % scale.length === 0 ? 'root' : '' }, h('b', null, sound.drums ? KIT[r * 4 + c][1] : NOTES[notes[0] % 12]), !touch && h('small', null, label(code))); b.notes = notes; b.code = code; return b;
     }));
     grid.classList.toggle('kit', !!sound.drums); fill(grid, keys.pads);
     fill(knobs, KNOBS.map(([k, t]) => h('label', null, t, h('input', { type: 'range', 'data-knob': k, min: 0, max: 1, step: .01, value: now[k], oninput: e => { const q = keySet(); setKeys({ tunes: { ...q.tunes, [q.k]: { ...q.tunes[q.k], [k]: +e.target.value } } }); } })))); greyKeys(); lightKeys();
@@ -809,7 +881,8 @@ async function settings(start) {
       bell: ['Notifications', 'bell', () => [h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) S.me.notify = e.target.value; } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), desktop ? null : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.')]],
       app: [desktop ? 'Windows app' : 'App', 'download', () => [!installed() && [h('button.btn', { onclick: () => install() }, icon('download'), 'Install {{app}}')], windowsApp(), ...desktopSettings(() => d), h('p.hint', null, `{{app}} ${S.version}`)]],
       ...(isAdmin() && { place: ['This place', 'house', () => [h('h3', null, 'Name'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), h('h3', null, 'GIFs and stickers'), h('p.hint', null, 'These come from KLIPY. To get a free key: sign up at ', h('a', { href: 'https://partner.klipy.com', target: '_blank', rel: 'noopener noreferrer' }, 'partner.klipy.com'), ', add a platform under API Keys, and paste its key here. A new key allows 100 requests an hour. Ask for Production there to lift that.'),
-        h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const key = e.target.key.value.trim(); attempt(async () => { await api('PATCH', '/place', { gifKey: key }); toast(key ? 'Saved. Try the GIF button.' : 'GIFs are off'); }); } }, h('input', { name: 'key', value: S.gifKey, maxLength: 200, placeholder: 'KLIPY key', autocomplete: 'off', spellcheck: false, 'aria-label': 'KLIPY key', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Save')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]]] }),
+        h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const key = e.target.key.value.trim(); attempt(async () => { await api('PATCH', '/place', { gifKey: key }); toast(key ? 'Saved. Try the GIF button.' : 'GIFs are off'); }); } }, h('input', { name: 'key', value: S.gifKey, maxLength: 200, placeholder: 'KLIPY key', autocomplete: 'off', spellcheck: false, 'aria-label': 'KLIPY key', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Save')), h('h3', null, 'Online sounds'), h('p.hint', null, 'These come from Freesound. To get a free key: make an account, fill in the form at ', h('a', { href: 'https://freesound.org/apiv2/apply', target: '_blank', rel: 'noopener noreferrer' }, 'freesound.org/apiv2/apply'), ', and paste the long code from the "Client secret/Api key" column here. It is for non-commercial use, and allows 2,000 searches a day. The key stays on the server.'),
+        h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const f = e.target, key = f.sounds.value.trim(); attempt(async () => { await api('PATCH', '/place', { soundKey: key }); f.sounds.value = ''; f.sounds.placeholder = key ? 'A key is set. Paste another to replace it.' : 'Freesound key'; toast(key ? 'It works. Try Find sounds online.' : 'Online sounds are off'); }); } }, h('input', { name: 'sounds', maxLength: 200, placeholder: S.webSounds ? 'A key is set. Paste another to replace it.' : 'Freesound key', autocomplete: 'off', spellcheck: false, 'aria-label': 'Freesound key', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Save')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]]] }),
     };
     if (page !== 'sound' && ears) stopTest();
     return [h('nav.tabs', { role: 'tablist' }, Object.entries(pages).map(([k, [name, i]]) => h('button', { role: 'tab', 'aria-selected': String(page === k), onclick: () => { page = k; d.redraw(); d.querySelector('.tabs [aria-selected=true]')?.focus(); } }, icon(i), name))), h('div.page', { role: 'tabpanel' }, pages[page][2]().flat(3).filter(x => x != null && x !== false))];

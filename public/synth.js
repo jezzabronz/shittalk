@@ -177,7 +177,7 @@ export function makeSynth({ say, loops, prefs, call, lit }) {
   };
   synth.playing = () => [...players].filter(([, p]) => p.held.size).map(([user, p]) => ({ user, notes: p.held, sound: SOUNDS[p.s.k].name }));
   synth.stop = () => { hush(me); for (const p of players.values()) { hush(p); p.bus?.end(); } players.clear(); tape = []; around = new Set(); };
-  synth.wake = wake; timer = setInterval(tick, 40);
+  synth.wake = wake; Object.defineProperty(synth, 'out', { get: () => master }); timer = setInterval(tick, 40);
 
   // ---------- Into a loop ----------
   /** What you played between two moments, as a list that can be made into sound again. */
