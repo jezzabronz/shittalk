@@ -177,7 +177,7 @@ function editChannel(kind, c) {
 }
 
 // ---------- Opening a channel ----------
-// In a voice channel the chat sits to the left of the call, unless you have put it away. On a phone there is only room for it when asked.
+// In a voice channel the chat sits to the right of the call, unless you have put it away. On a phone there is only room for it when asked.
 const beside = to => { if (to != null) localStorage.setItem('beside', to ? 1 : 0); const v = localStorage.getItem('beside'); return v == null ? innerWidth > 760 : v === '1'; };
 /** The list of people. A call already shows who is in it, so there it stays away until asked for. */
 function people(flip) { const k = chan(S.here)?.kind === 'voice' ? 'people-voice' : 'people', kept = localStorage.getItem(k); let on = kept == null ? k === 'people' : kept === '1'; if (innerWidth <= 1080 && !flip) on = false; if (flip) { on = !$('#app').classList.contains('with-people'); localStorage.setItem(k, on ? 1 : 0); } $('#app').classList.toggle('with-people', on); }
