@@ -1,7 +1,7 @@
 {
   "name": "shittalk-desktop",
   "productName": "Shittalk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Sh!ttalk for Windows",
   "author": "jezzabronz",
   "license": "MIT",
@@ -13,6 +13,7 @@
   "build": {
     "appId": "nz.shittalk.desktop",
     "files": ["*.js", "*.html", "*.css", "icon.png", "node_modules/uiohook-napi/prebuilds/win32-x64/**", "!node_modules/uiohook-napi/{src,libuiohook,build}/**", "!node_modules/uiohook-napi/prebuilds/!(win32-x64)/**"],
+    "extraResources": [{ "from": "licences", "to": "licences" }],
     "asarUnpack": ["**/*.node"],
     "npmRebuild": false,
     "win": { "target": "nsis", "icon": "icon.png" },
