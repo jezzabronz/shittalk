@@ -5,4 +5,4 @@
 - The symbols are from [Lucide](https://lucide.dev). ISC License, in `licences/lucide.txt`.
 - [ws](https://github.com/websockets/ws) and [web-push](https://github.com/web-push-libs/web-push) are installed when the image is built, with their own licences.
 
-The dog and the starter sounds were made for this project.
+The megaphone and the starter sounds were made for this project.

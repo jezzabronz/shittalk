@@ -10,7 +10,7 @@ import * as webpush from 'web-push';
 import { openDb } from './db.js';
 import { token, hash, hashPassword, checkPassword, limiter, livekitToken } from './auth.js';
 
-export const APP = 'Blabrador';
+export const APP = 'Sh!ttalk';
 const VERSION = process.env.APP_VERSION || 'dev';
 const HERE = import.meta.dirname;
 const DAY = 86_400_000;
@@ -32,7 +32,7 @@ if (process.getuid?.() === 0) {   // hand the folder to its owner, then stop bei
   process.setgroups([gid]); process.setgid(gid); process.setuid(uid);
 }
 process.umask(0o077);
-export const db = openDb(path.join(DATA, 'blabrador.db'));
+export const db = openDb(path.join(DATA, 'shittalk.db'));
 const lkKey = db.setting('livekit_key', () => 'lk' + token(9).replace(/[-_]/g, 'x'));
 const lkSecret = db.setting('livekit_secret', () => token(36));
 const vapid = JSON.parse(db.setting('vapid', () => JSON.stringify(webpush.generateVAPIDKeys())));
@@ -48,7 +48,7 @@ fs.writeFileSync(path.join(DATA, 'livekit', 'livekit.yaml'), JSON.stringify({
 }, null, 2));
 
 if (!db.get('SELECT 1 FROM channels')) {
-  db.run("INSERT INTO channels (name, kind, pos) VALUES ('general', 'text', 0), ('Kennel', 'voice', 1)");
+  db.run("INSERT INTO channels (name, kind, pos) VALUES ('general', 'text', 0), ('The Bog', 'voice', 1)");
 }
 
 function link(base, code) { return (process.env.PUBLIC_URL || base || `http://localhost:${PORT}`).replace(/\/$/, '') + '/#join=' + code; }
@@ -74,7 +74,7 @@ const cleanName = v => {
 const password = v => typeof v === 'string' && v.length >= 10 && v.length <= 200 ? v : no(400, 'Use a password of at least 10 characters');
 const emoji = v => { const e = str(v, 16, 'The emoji'); return /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e) ? e : no(400, 'That is not an emoji'); };
 
-const logins = limiter(8, 10 * 60_000), joins = limiter(20, 10 * 60_000), posts = limiter(12, 8_000), barks = limiter(6, 5_000), typers = limiter(20, 10_000), uploads = limiter(40, 10 * 60_000);
+const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), uploads = limiter(40, 10 * 60_000);
 
 function address(req) {
   const from = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
@@ -176,10 +176,10 @@ const on = (method, pattern, run, open = false) => routes.push({ method, open, r
 function startSession(req, user) {
   const t = token();
   db.run('INSERT INTO sessions VALUES (?, ?, ?)', hash(t), user, Date.now());
-  return { 'set-cookie': `bb=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${60 * 24 * 3600}${isSecure(req) ? '; Secure' : ''}` };
+  return { 'set-cookie': `st=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${60 * 24 * 3600}${isSecure(req) ? '; Secure' : ''}` };
 }
 function sessionOf(req) {
-  const t = /(?:^|; )bb=([\w-]{20,})/.exec(req.headers.cookie || '')?.[1];
+  const t = /(?:^|; )st=([\w-]{20,})/.exec(req.headers.cookie || '')?.[1];
   if (!t) return null;
   const h = hash(t);
   const u = db.get('SELECT u.*, s.hash, s.seen FROM sessions s JOIN users u ON u.id = s.user WHERE s.hash = ? AND u.banned = 0 AND s.seen > ?', h, Date.now() - 60 * DAY);
@@ -189,14 +189,14 @@ function sessionOf(req) {
 
 on('POST', '/api/login', async ({ req, body }) => {
   const name = str(body.name, 24, 'The name'), pass = typeof body.password === 'string' ? body.password.slice(0, 200) : '';
-  const keys = ['a' + address(req), 'n' + name.toLowerCase()];
-  if (keys.some(k => logins.blocked(k))) no(429, 'Too many wrong tries. Wait 10 minutes.');
+  const from = address(req), who = name.toLowerCase(), both = from + ' ' + who;   // behind a proxy, many people can share an address
+  if (guesses.blocked(both) || perName.blocked(who) || perPlace.blocked(from)) no(429, 'Too many wrong tries. Wait 10 minutes.');
   const u = db.get('SELECT * FROM users WHERE name = ?', name);
   // Takes the same time whether or not the name exists.
   const ok = await checkPassword(pass, u?.pass || await blank);
-  if (!u || !ok) { keys.forEach(k => logins.hit(k)); no(401, 'Wrong name or password'); }
+  if (!u || !ok) { guesses.hit(both); perName.hit(who); perPlace.hit(from); no(401, 'Wrong name or password'); }
   if (u.banned) no(403, 'This account has been banned');
-  logins.clear(keys[1]);
+  guesses.clear(both);
   return { head: startSession(req, u.id), ok: true };
 }, true);
 const blank = hashPassword(token());
@@ -223,7 +223,7 @@ on('POST', '/api/join', async ({ req, body }) => {
     if (name.toLowerCase() === 'everyone' || db.get('SELECT 1 FROM users WHERE name = ?', name)) no(409, 'That name is taken');
     if (i.setup && db.get('SELECT 1 FROM users')) no(409, 'This has already been set up');
     const id = Number(db.run('INSERT INTO users (name, pass, role, hue, created) VALUES (?, ?, ?, ?, ?)', name, pass, i.setup ? 'owner' : 'member', Math.floor(Math.random() * 360), Date.now()).lastInsertRowid);
-    if (i.setup) for (const [name, e] of [['Woof', '🐶'], ['Squeaky toy', '🦴'], ['Airhorn', '📯'], ['Sad trombone', '🎺'], ['Ba dum tss', '🥁']]) {
+    if (i.setup) for (const [name, e] of [['Fart', '💨'], ['Squeaky toy', '🐤'], ['Airhorn', '📯'], ['Sad trombone', '🎺'], ['Ba dum tss', '🥁']]) {
       const f = token(18), from = path.join(HERE, 'sounds', name + '.wav');
       fs.copyFileSync(from, filePath(f));
       db.run('INSERT INTO files (id, user, name, type, size, at, used) VALUES (?, ?, ?, ?, ?, ?, ?)', f, id, name + '.wav', 'audio/wav', fs.statSync(from).size, Date.now(), 'sound');
@@ -241,7 +241,7 @@ on('GET', '/api/hello', () => ({ ok: true }));
 on('POST', '/api/logout', ({ me }) => {
   db.run('DELETE FROM sessions WHERE hash = ?', me.hash);
   for (const c of [...conns]) if (c.session === me.hash) c.ws.close(4001);
-  return { head: { 'set-cookie': 'bb=; Path=/; Max-Age=0' }, ok: true };
+  return { head: { 'set-cookie': 'st=; Path=/; Max-Age=0' }, ok: true };
 });
 
 const place = () => db.setting('place') || APP;
@@ -254,8 +254,8 @@ on('PATCH', '/api/me', async ({ me, body }) => {
     db.run('UPDATE users SET avatar = ? WHERE id = ?', body.avatar, me.id);
   }
   if (body.password !== undefined) {
-    if (logins.blocked('p' + me.id)) no(429, 'Too many wrong tries. Wait 10 minutes.');
-    if (!await checkPassword(String(body.old || '').slice(0, 200), me.pass)) { logins.hit('p' + me.id); no(403, 'Your current password is wrong'); }
+    if (guesses.blocked('p' + me.id)) no(429, 'Too many wrong tries. Wait 10 minutes.');
+    if (!await checkPassword(String(body.old || '').slice(0, 200), me.pass)) { guesses.hit('p' + me.id); no(403, 'Your current password is wrong'); }
     db.run('UPDATE users SET pass = ? WHERE id = ?', await hashPassword(password(body.password)), me.id);
     db.run('DELETE FROM sessions WHERE user = ? AND hash != ?', me.id, me.hash);
     for (const c of [...conns]) if (c.user.id === me.id && c.session !== me.hash) c.ws.close(4001);
@@ -286,7 +286,7 @@ on('POST', '/api/users/:id/:what', ({ me, args: [id, what], body }) => {
   const them = member(id);
   above(me, them);
   if (what === 'reset') return { code: newInvite(me.id, 1, 1, { reset: them.id }) };
-  if (what === 'kick') throwOut(them.id, 'You were sent to the kennel. You can sign in again.');
+  if (what === 'kick') throwOut(them.id, 'You were kicked out. You can sign in again.');
   else if (what === 'ban') {
     db.run('UPDATE users SET banned = 1 WHERE id = ?', them.id);
     db.run('DELETE FROM invites WHERE by = ? OR reset = ?', them.id, them.id);
@@ -445,8 +445,8 @@ function download(req, res, me, id) {
 
 // Soundboard
 on('POST', '/api/sounds', ({ me, body }) => {
-  if (db.get('SELECT COUNT(*) n FROM sounds').n >= 200) no(400, 'The bark box is full');
-  const name = str(body.name, 24, 'The name'), e = emoji(body.emoji || '🐶');
+  if (db.get('SELECT COUNT(*) n FROM sounds').n >= 200) no(400, 'The soundboard is full');
+  const name = str(body.name, 24, 'The name'), e = emoji(body.emoji || '🔊');
   const f = own(me, body.file, 'sound', /^(audio|video)\//, MAX_SOUND);
   db.run('INSERT INTO sounds (name, emoji, file, user) VALUES (?, ?, ?, ?)', name, e, f.id, me.id);
   tell({ t: 'sounds', sounds: sounds() });
@@ -512,7 +512,7 @@ async function handle(req, res) {
     const me = sessionOf(req);
     const f = /^\/files\/([\w-]{10,60})$/.exec(url.pathname);
     if (f && /^(GET|HEAD)$/.test(req.method)) return download(req, res, me || no(401, 'Sign in first'), f[1]);
-    if (req.method !== 'GET' && (req.headers['x-blabrador'] !== '1' || !sameSite(req))) no(403, 'Not allowed');
+    if (req.method !== 'GET' && (req.headers['x-shittalk'] !== '1' || !sameSite(req))) no(403, 'Not allowed');
     if (url.pathname === '/api/files' && req.method === 'POST') return reply(res, 200, await upload(req, me || no(401, 'Sign in first'), url.searchParams));
     for (const r of routes) {
       const m = r.method === req.method && r.re.exec(url.pathname);
@@ -604,11 +604,11 @@ function heard(c, m) {
       }
     } else c.voice = null;
     tellVoices();
-  } else if (m.t === 'bark') {
+  } else if (m.t === 'honk') {
     const s = c.voice && db.get('SELECT * FROM sounds WHERE id = ?', int(m.sound));
     if (!s) return;
-    if (barks.hit('u' + c.user.id)) return send(c, { t: 'error', text: 'Easy, boy. Wait a few seconds.' });
-    tell({ t: 'bark', sound: s.id, user: c.user.id }, x => x.voice?.channel === c.voice.channel);
+    if (honks.hit('u' + c.user.id)) return send(c, { t: 'error', text: "That's enough. Wait a few seconds." });
+    tell({ t: 'honk', sound: s.id, user: c.user.id }, x => x.voice?.channel === c.voice.channel);
   }
 }
 

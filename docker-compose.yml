@@ -1,7 +1,7 @@
 services:
-  blabrador:
-    image: ghcr.io/jezzabronz/blabrador:latest
-    container_name: blabrador
+  shittalk:
+    image: ghcr.io/jezzabronz/shittalk:latest
+    container_name: shittalk
     restart: unless-stopped
     ports:
       - "${PORT:-8110}:8110"               # your reverse proxy points here
@@ -19,7 +19,7 @@ services:
 
   calls:
     image: livekit/livekit-server:v1.14.1
-    container_name: blabrador-calls
+    container_name: shittalk-calls
     restart: unless-stopped
     network_mode: host                     # uses ports 7880, 7881 (TCP) and 7882 (UDP)
     command: --config /config/livekit.yaml
@@ -27,5 +27,5 @@ services:
     volumes:
       - ./data/livekit:/config:ro
     depends_on:
-      blabrador:
+      shittalk:
         condition: service_healthy         # the settings file is written when it starts

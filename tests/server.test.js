@@ -12,7 +12,7 @@ const code = s => /join=([\w-]+)/.exec(s)[1];
 class Person {
   async call(method, url, body, head = {}) {
     const raw = body instanceof Uint8Array;
-    const r = await fetch(base + url, { method, headers: { 'x-blabrador': '1', cookie: this.cookie || '', ...head }, body: raw ? body : body && JSON.stringify(body) });
+    const r = await fetch(base + url, { method, headers: { 'x-shittalk': '1', cookie: this.cookie || '', ...head }, body: raw ? body : body && JSON.stringify(body) });
     const set = r.headers.get('set-cookie'); if (set) { this.set = set; this.cookie = set.split(';')[0]; }
     const text = await r.text(); let json = {}; try { json = JSON.parse(text); } catch { /* a file */ }
     return { status: r.status, text, head: r.headers, ...json };
@@ -60,10 +60,10 @@ after(() => { proc.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
 test('nothing works without signing in', async () => {
   for (const [m, u] of [['GET', '/api/hello'], ['GET', `/api/channels/${text}/messages`], ['POST', `/api/channels/${text}/messages`], ['POST', '/api/files?name=x'], ['GET', '/files/aaaaaaaaaaaaaaaa'], ['GET', '/rtc/validate'], ['POST', `/api/channels/${voice}/call`]]) assert.equal((await nobody.call(m, u, m === 'POST' ? {} : undefined)).status, 401, u);
   const ws = new WebSocket(base.replace('http', 'ws') + '/live'); assert.match((await new Promise(r => ws.on('error', r))).message, /401/);
-  for (const bad of ['/server.js', '/../server.js', '/..%2fserver.js', '/data/blabrador.db']) assert.notEqual((await nobody.get(bad)).status, 200, bad);
+  for (const bad of ['/server.js', '/../server.js', '/..%2fserver.js', '/data/shittalk.db']) assert.notEqual((await nobody.get(bad)).status, 200, bad);
 });
 test('another website can\'t act for you', async () => {
-  assert.equal((await ann.post('/api/dm', { user: ids.Bob }, { 'x-blabrador': '' })).status, 403);
+  assert.equal((await ann.post('/api/dm', { user: ids.Bob }, { 'x-shittalk': '' })).status, 403);
   assert.equal((await ann.post('/api/dm', { user: ids.Bob }, { origin: 'https://evil.example' })).status, 403);
   const ws = new WebSocket(base.replace('http', 'ws') + '/live', { headers: { cookie: ann.cookie, origin: 'https://evil.example' } }); assert.match((await new Promise(r => ws.on('error', r))).message, /401/);
   assert.match(ann.set, /HttpOnly; SameSite=Strict/);
@@ -124,8 +124,8 @@ test('calls: only for voice channels, one per person, with sounds', async () => 
   const ann2 = new Person(); ann2.cookie = ann.cookie; const { sounds } = await ann2.live();
   ann.say({ t: 'voice', channel: voice }); bob.say({ t: 'voice', channel: voice, muted: true }); await owner.wait(x => x.t === 'voice' && x.voices.filter(v => v.channel === voice).length === 2);
   ann2.say({ t: 'voice', channel: voice }); await ann.wait(x => x.t === 'moved');
-  ann2.say({ t: 'bark', sound: sounds[0].id }); await bob.wait(x => x.t === 'bark' && x.user === ids.Ann); assert.ok(!owner.got.some(x => x.t === 'bark'), 'not in the call');
-  for (let i = 0; i < 12; i++) ann2.say({ t: 'bark', sound: sounds[0].id }); await ann2.wait(x => x.t === 'error');
+  ann2.say({ t: 'honk', sound: sounds[0].id }); await bob.wait(x => x.t === 'honk' && x.user === ids.Ann); assert.ok(!owner.got.some(x => x.t === 'honk'), 'not in the call');
+  for (let i = 0; i < 12; i++) ann2.say({ t: 'honk', sound: sounds[0].id }); await ann2.wait(x => x.t === 'error');
   ann2.ws.close(); await owner.wait(x => x.t === 'voice' && x.voices.length === 1);
 });
 test('notifications only go to real push services', async () => {
@@ -148,6 +148,6 @@ test('guessing passwords and flooding get stopped', async () => {
   const all = await Promise.all(Array.from({ length: 16 }, () => ann.post(`/api/channels/${text}/messages`, { text: 'spam' }))); assert.ok(all.some(r => r.status === 429));
 });
 test('secrets are not readable by others, and nothing crashed', () => {
-  assert.equal(fs.statSync(path.join(dir, 'blabrador.db')).mode & 0o77, 0); assert.equal(fs.statSync(path.join(dir, 'livekit', 'livekit.yaml')).mode & 0o77, 0);
+  assert.equal(fs.statSync(path.join(dir, 'shittalk.db')).mode & 0o77, 0); assert.equal(fs.statSync(path.join(dir, 'livekit', 'livekit.yaml')).mode & 0o77, 0);
   assert.doesNotMatch(out, /Error|at \w+ \(/, out); assert.equal(proc.exitCode, null);
 });

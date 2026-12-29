@@ -110,10 +110,10 @@ export function makeCall({ api, changed, toast, live }) {
   addEventListener('blur', () => { if (call.holding) { call.holding = false; mic(false); } });
 
   const clips = new Map();
-  call.bark = file => {
+  call.honk = file => {
     if (call.deaf) return;
     const a = clips.get(file) || new Audio('/files/' + file); clips.set(file, a);
-    a.volume = prefs.barks ?? .6; a.currentTime = 0; if (prefs.speaker) a.setSinkId?.(prefs.speaker).catch(() => {}); a.play().catch(() => {});
+    a.volume = prefs.honks ?? .6; a.currentTime = 0; if (prefs.speaker) a.setSinkId?.(prefs.speaker).catch(() => {}); a.play().catch(() => {});
   };
 
   let awake;

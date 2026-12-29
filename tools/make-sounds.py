@@ -31,5 +31,14 @@ tom = lambda f: tone(.3, lambda t: f * (1 + 1.2 * math.exp(-t * 30)), lambda p: 
 save("Ba dum tss", mix((0, tom(150)), (.2, tom(105)), (.48, [x * .5 for x in tone(1.1, lambda t: 1, noise, lambda t: hit(t, .28))]), (.48, tom(70))))
 def squeak(a, b, sec): return tone(sec, lambda t: a + (b - a) * math.sin(math.pi * min(1, t / sec * 1.1)) + 25 * math.sin(t * 260), lambda p: math.sin(p * 6.283) + .4 * math.sin(p * 12.566), lambda t: min(1, t * 90) * min(1, (sec - t) * 45))
 save("Squeaky toy", mix((0, squeak(900, 1700, .13)), (.18, squeak(800, 1500, .1)), (.36, squeak(950, 1900, .2))))
-def bark(f): return soft(mix((0, tone(.2, lambda t: f * (1 + .9 * math.sin(math.pi * min(1, t / .16))), saw, lambda t: min(1, t * 120) * hit(t, .06))), (0, [x * .5 for x in tone(.14, lambda t: 1, noise, lambda t: hit(t, .03))])), .3)
-save("Woof", mix((0, bark(190)), (.32, bark(180))))
+def fart(sec):
+    """A low buzz whose flapping speeds up, slows down and splutters."""
+    out, ph, gate = [], 0, 1
+    for i in range(int(sec * R)):
+        t = i / R; f = 74 + 26 * math.sin(t * 5.5) + 9 * math.sin(t * 31) - 28 * t / sec
+        ph += f / R
+        if i % 900 == 0: gate = random.uniform(.55, 1) if t < sec * .7 else random.choice((.1, 1, .8))
+        flap = max(0, math.sin(ph * 6.283)) ** 3 * 2 - .5
+        out.append((flap + random.uniform(-.22, .22) * max(0, flap)) * gate * min(1, t * 50) * min(1, (sec - t) * 9))
+    return soft(soft(out, .22), .4)
+save("Fart", fart(.95))
