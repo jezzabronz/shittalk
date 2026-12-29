@@ -151,8 +151,8 @@ export function makeCall({ api, changed, toast, live }) {
   // What people can pick when they share. "motion" keeps frames coming, "text" keeps letters sharp.
   call.shareKinds = {
     text: { width: 1920, height: 1080, fps: 30, rate: 5_000_000, hint: 'text' },
-    smooth: { width: 1920, height: 1080, fps: 60, rate: 10_000_000, hint: 'motion' },
-    best: { width: 2560, height: 1440, fps: 60, rate: 18_000_000, hint: 'motion' },
+    smooth: { width: 1920, height: 1080, fps: 60, rate: 18_000_000, hint: 'motion' },
+    best: { width: 2560, height: 1440, fps: 60, rate: 30_000_000, hint: 'motion' },
   };
   // Which video formats this device's graphics hardware can make, according to the browser.
   const hardware = new Set(), line = c => c.mimeType.toLowerCase() + ';' + (c.sdpFmtpLine || '');
