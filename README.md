@@ -1,0 +1,123 @@
+# Sh!ttalk
+
+Chat, voice, video and screen sharing for you and your friends, on your own server. It runs in the browser and can be installed like an app on phones and computers. People join with an invite link.
+
+- Text channels and private messages, with files, reactions and replies
+- Voice and video calls, meant for up to about 10 people
+- Screen sharing up to 1440p at 60 fps, on the graphics card where the browser allows it
+- A soundboard, with five terrible sounds to start you off
+- Background noise removal, push to talk and a microphone test
+- Notifications
+- An optional [Windows app](desktop/README.md) with hotkeys that work inside games
+
+It is young software. Keep a backup of your `data` folder.
+
+## What you need
+
+- A Linux server with Docker and Docker Compose. The call server uses Docker's host networking.
+- To use it from outside your home: a web address with https, a reverse proxy, and two forwarded ports.
+
+## Install
+
+1. Make a folder and get the two files:
+
+   ```sh
+   mkdir shittalk && cd shittalk
+   curl -O https://raw.githubusercontent.com/jezzabronz/shittalk/main/docker-compose.yml
+   curl -o .env https://raw.githubusercontent.com/jezzabronz/shittalk/main/env.example
+   ```
+
+2. Open `.env` and set `SERVER_ADDRESS` to your server's own IP address on your network.
+
+3. Start it, and look for the setup link:
+
+   ```sh
+   docker compose up -d
+   docker compose logs shittalk
+   ```
+
+4. Open the link from the log. It works once and makes you the owner.
+
+Microphones, cameras and screen sharing only work over https. To try calls at home before you have a web address, use `https://<your server>:8111` and accept the browser's certificate warning.
+
+## Use it from anywhere
+
+1. **Reverse proxy.** Point your https address at port `8110`. The proxy must pass on WebSockets and the `X-Forwarded-For` and `X-Forwarded-Proto` headers, and allow big uploads. With nginx:
+
+   ```nginx
+   client_max_body_size 0;
+   location / {
+       proxy_pass http://192.168.1.10:8110;
+       proxy_http_version 1.1;
+       proxy_set_header Host $host;
+       proxy_set_header Upgrade $http_upgrade;
+       proxy_set_header Connection "upgrade";
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       proxy_read_timeout 1h;
+   }
+   ```
+
+2. **Router.** Forward `7881` TCP and `7882` UDP to your server. Calls travel through these directly, not through the proxy. Don't forward `7880` or `8111`.
+
+3. **Settings.** In `.env`, set `PUBLIC_URL` to your https address and `INTERNET=1`, then run `docker compose up -d`.
+
+## Settings
+
+| In `.env` | What it does | Default |
+|---|---|---|
+| `SERVER_ADDRESS` | Your server's IP address on your network. Needed. | |
+| `PUBLIC_URL` | The https address people open. Used in invite links. | empty |
+| `INTERNET` | `1` once the two ports are forwarded, so calls work from outside | `0` |
+| `MAX_UPLOAD_MB` | The biggest file people can send | `50` |
+| `PORT` | Where your reverse proxy finds it | `8110` |
+| `TRIAL_PORT` | https for trying it at home | `8111` |
+
+## Ports
+
+| Port | For | Forward on the router? |
+|---|---|---|
+| 8110 TCP | The app, behind your reverse proxy | No |
+| 8111 TCP | Trying it at home | No |
+| 7880 TCP | The app talking to the call server | No |
+| 7881 TCP | Calls, when UDP is blocked | Yes |
+| 7882 UDP | Calls | Yes |
+
+## Internet speed
+
+Everything goes through your server. It uploads each screen share once for every viewer outside your home.
+
+| Screen share setting | Up to |
+|---|---|
+| Sharp (1080p, 30 fps) | 5 Mbps |
+| Smooth (1080p, 60 fps) | 18 Mbps |
+| Smooth and sharper (1440p, 60 fps) | 30 Mbps |
+
+A still screen uses almost nothing.
+
+## Update
+
+```sh
+docker compose pull && docker compose up -d
+```
+
+If a call setting changed, also run `docker compose restart calls`. That ends any call in progress.
+
+## Back up
+
+Everything is in the `data` folder: accounts, messages, files and keys. Stop the app, copy the folder, and start it again. Keep the copy private.
+
+## Privacy
+
+Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service.
+
+## Build it yourself
+
+```sh
+docker build --build-arg VERSION=dev -t shittalk:local .
+npm ci && npm test      # needs Node 24
+```
+
+## Licence
+
+MIT. Other people's work in here is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
