@@ -31,6 +31,10 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS reads (
       user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE,
       last INTEGER NOT NULL, PRIMARY KEY (user, channel));
+    CREATE TABLE IF NOT EXISTS tracks (   -- music for the mixing deck
+      id INTEGER PRIMARY KEY AUTOINCREMENT, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE, name TEXT NOT NULL, file TEXT NOT NULL REFERENCES files,
+      user INTEGER NOT NULL REFERENCES users, long REAL NOT NULL, bpm REAL NOT NULL, first REAL NOT NULL, peaks TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS decks (channel INTEGER PRIMARY KEY REFERENCES channels ON DELETE CASCADE, state TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS links (   -- soundboard sounds that stay online: only the address is kept
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, emoji TEXT NOT NULL, url TEXT NOT NULL UNIQUE, credit TEXT NOT NULL, user INTEGER NOT NULL REFERENCES users);
     CREATE TABLE IF NOT EXISTS sounds (

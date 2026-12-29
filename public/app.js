@@ -1,5 +1,6 @@
 import { makeCall } from '/call.js?v={{v}}';
 import { makeLoops, barOf } from '/loops.js?v={{v}}';
+import { makeMix } from '/mix.js?v={{v}}';
 import { makeClips } from '/clips.js?v={{v}}';
 import { makeSynth, SOUNDS as VOICES, SCALES, KIT, silent, lasts } from '/synth.js?v={{v}}';
 
@@ -72,10 +73,11 @@ const S = { users: new Map(), online: new Set(), channels: [], unread: {}, voice
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 const desktop = window.desktop;   // only there in the Windows app
-const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { if (call.state === 'off' && clips.on) endClip(); if (call.state === 'off' && loops.on) { quietKeys(); synth.stop(); loops.stop(); } loops.level(); synth.level(); drawTop(); drawStage(); drawMe(); tellDesktop(); } } });
+const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { if (call.state === 'off' && clips.on) endClip(); if (call.state === 'off' && loops.on) { quietKeys(); synth.stop(); mix.stop(); loops.stop(); } loops.level(); synth.level(); mix.level(); drawTop(); drawStage(); drawMe(); tellDesktop(); } } });
 const loops = makeLoops({ say, prefs: call.prefs, call, changed: () => drawDeck(), moved: () => synth.retime() });
 const synth = makeSynth({ say, loops, prefs: call.prefs, call, lit: () => lightKeys() });
-const clips = makeClips({ loops, synth, call, changed: () => drawStage(), full: () => endClip() });
+const mix = makeMix({ loops, prefs: call.prefs, call, changed: () => drawMix(), failed: t => toast(`Couldn't load ${t.name}`) });
+const clips = makeClips({ loops, synth, mix, call, changed: () => drawStage(), full: () => endClip() });
 let told; const tellDesktop = () => { if (!desktop) return; const now = { on: call.state === 'on', muted: call.muted, deaf: call.deaf }; if (JSON.stringify(now) !== told) { told = JSON.stringify(now); desktop.state(now); } };
 const user = id => S.users.get(id) || { id, name: 'Someone', hue: 0, role: 'member' };
 const chan = id => S.channels.find(c => c.id === id);
@@ -128,7 +130,7 @@ const heard = {
   channels(m) { S.channels = m.channels; if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
   voice(m) { const was = S.voices; for (const v of m.voices) if (v.rec && v.user !== S.me.id && v.channel === call.channel && !was.some(x => x.user === v.user && x.rec)) toast(`${user(v.user).name} is recording the call`); S.voices = m.voices; drawLists(); drawStage(); },
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
-  loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, note(m) { synth.note(m); }, clock(m) { loops.clock(m); },
+  loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, note(m) { synth.note(m); }, mix(m) { mix.take(m); }, crate(m) { mix.crate(m); }, clock(m) { loops.clock(m); },
   place(m) { S.place = m.name; drawLists(); }, gifs(m) { S.gifKey = m.key; }, web(m) { S.webSounds = m.on; },
   honk(m) { const s = m.web ? { ...m.web, emoji: '🌐' } : S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(srcOf(s), () => m.user === S.me.id && toast('That sound isn\'t online any more')); clips.honk(srcOf(s)); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
   ring(m) { if (call.channel === m.channel) return; desktop?.popup({ title: `${user(m.user).name} is calling`, text: 'Click to open the chat and answer.', channel: m.channel }); const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; call.blip(660, 880, 660, 880); },
@@ -463,7 +465,7 @@ function drawStage() {
   fill(bar, clips.on && h('p.hold.taping', { role: 'status' }, h('i.rec'), h('span', null, 'Recording ', h('b', { id: 'taped' }, spell(clips.seconds)), '. Everyone can see that you are.'), h('button.btn', { type: 'button', onclick: endClip }, icon('square'), 'Stop')), others.length > 0 && h('p.hold.taping', { role: 'status' }, h('i.rec'), `${others.join(' and ')} ${others.length > 1 ? 'are' : 'is'} recording the call`), pill && h('p.hold', { class: open && !call.hushed ? 'live' : '' }, icon(pill[1]), pill[0]), call.silent && h('button.btn.zing', { onclick: () => { call.unblock(); } }, 'Turn on sound'), h('div.dock', null, ...[
     b(call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', () => call.mute(), 'main' + (call.muted ? ' off' : ''), call.muted), b(call.deaf ? 'headphone-off' : 'headphones', call.deaf ? 'Hear again' : 'Stop hearing', () => call.deafen(), call.deaf ? 'off' : '', call.deaf), gap(),
     b(call.camera ? 'video' : 'video-off', call.camera ? 'Turn camera off' : 'Turn camera on', () => call.video(), call.camera ? 'on' : '', call.camera), touch && call.camera && b('camera', 'Switch camera', () => call.facing()), call.canShare && b(call.screen ? 'monitor-off' : 'monitor-up', call.screen ? 'Stop sharing' : 'Share your screen', () => call.screen ? call.share() : shareSheet(), call.screen ? 'on' : '', call.screen), gap(),
-    deck('sounds', 'megaphone', 'Soundboard'), deck('loops', 'repeat', 'Loops'), deck('synth', 'piano', 'Synth'), gap(), b('phone-off', 'Leave', () => call.leave(), 'leave')].filter(Boolean)));
+    deck('sounds', 'megaphone', 'Soundboard'), deck('loops', 'repeat', 'Loops'), deck('synth', 'piano', 'Synth'), deck('mix', 'disc-3', 'Mixing deck'), gap(), b('phone-off', 'Leave', () => call.leave(), 'leave')].filter(Boolean)));
   drawDeck();
   if (call.state === 'reconnecting') bar.prepend(h('span.hint', { style: { 'align-self': 'center' } }, 'Reconnecting'));
   talking();
@@ -487,10 +489,12 @@ function drawDeck() {
   const box = $('#deck'), show = !!S.deck && call.state !== 'off' && call.state !== 'joining' && call.channel === S.here; if (box.hidden === show) box.hidden = !show;
   if (!show || S.deck !== 'synth') quietKeys(); if (!show) return box.replaceChildren(); if (dragging) return;
   if (S.deck === 'synth' && box.contains(keys?.el)) { greyKeys(); return drawTake(); }   // redrawing would let go of notes being held
-  const tab = (k, t) => h('button', { 'aria-pressed': String(S.deck === k), 'data-k': k, onclick: () => { S.deck = k; drawStage(); } }, t), mine = { sounds: 'honks', loops: 'loops', synth: 'synthLevel' }[S.deck], focus = document.activeElement?.dataset?.k, top = box.querySelector('.deckbody')?.scrollTop;
-  fill(box, h('header', null, h('div.seg', null, tab('sounds', 'Sounds'), tab('loops', 'Loops'), tab('synth', 'Synth')), h('span.space'),
-    h('label.mini', { title: 'Volume, for you' }, icon('volume-2'), h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.prefs[mine] ?? (mine === 'honks' ? .6 : .7), 'aria-label': 'Volume, for you', oninput: e => { call.set(mine, +e.target.value); loops.level(); synth.level(); } })), tap('x', 'Close', () => { S.deck = null; drawStage(); })),
-    h('div.deckbody', null, S.deck === 'sounds' ? soundsView() : S.deck === 'loops' ? loopsView() : synthView()));
+  const tab = (k, t) => h('button', { 'aria-pressed': String(S.deck === k), 'data-k': 'tab-' + k, onclick: () => { S.deck = k; drawStage(); } }, t), mine = { sounds: 'honks', loops: 'loops', synth: 'synthLevel', mix: 'mixLevel' }[S.deck], focus = document.activeElement?.dataset?.k, top = box.querySelector('.deckbody')?.scrollTop;
+  if (S.deck === 'mix' && box.contains(rig?.el)) return drawMix();
+  fill(box, h('header', null, h('div.seg', null, tab('sounds', 'Sounds'), tab('loops', 'Loops'), tab('synth', 'Synth'), tab('mix', 'Mix')), h('span.space'),
+    h('label.mini', { title: 'Volume, for you' }, icon('volume-2'), h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.prefs[mine] ?? (mine === 'honks' ? .6 : .7), 'aria-label': 'Volume, for you', oninput: e => { call.set(mine, +e.target.value); loops.level(); synth.level(); mix.level(); } })), tap('x', 'Close', () => { S.deck = null; drawStage(); })),
+    h('div.deckbody', null, S.deck === 'sounds' ? soundsView() : S.deck === 'loops' ? loopsView() : S.deck === 'mix' ? mixView() : synthView()));
+  if (S.deck === 'mix') drawMix();
   if (S.deck === 'synth') { drawTake(); lightKeys(); }
   box.querySelector('.deckbody').scrollTop = top || 0; if (focus) box.querySelector(`[data-k="${focus}"]`)?.focus({ preventScroll: true });
   if (S.deck === 'loops') { box.querySelectorAll('canvas').forEach(c => { const p = loops.state?.pads.find(x => x.id === +c.dataset.pad); if (p) wave(c, loops.sound(p)); }); animate(); }
@@ -618,6 +622,63 @@ function cropSheet(clip) {
   };
   const d = sheet('Crop your recording', () => [box, h('p.hint.times', null, says), h('div.line', null, play, zoom), h('div.line.names', null, face, name), why, h('div.line', null, post, board, down), h('p.hint', null, 'Drag the ends to keep the part you want. You can save more than one part. It stays under Sounds until you record again or reload.')], 'cropper');
   d.done = () => { stop(); URL.revokeObjectURL(sound.src); drawStage(); }; stop(); paint(); show();
+}
+
+// ---------- The mixing deck ----------
+let rig, turning, lastTurn = 0, turnLater;   // the deck on screen, and the slider in someone's hand
+const work = (o, soft) => { clearTimeout(turnLater); const go = () => { lastTurn = Date.now(); say({ t: 'mix', ...o }); }, left = soft ? 80 - (Date.now() - lastTurn) : 0; if (left <= 0) go(); else turnLater = setTimeout(go, left); };
+function mixView() {
+  const slide = (label, props, send) => { const i = h('input', { type: 'range', 'aria-label': label, ...props, oninput: () => { turning = i; send(+i.value, true); }, onchange: () => { send(+i.value); setTimeout(() => { if (turning === i) turning = null; }, 400); } }); return i; };
+  const side = k => {
+    const n = k.toUpperCase(), it = { name: h('b', null, ''), info: h('small', null, ''), wave: h('canvas', { width: 900, height: 120 }), head: h('i.head'), mark: h('i.mark'), ring: h('i.ring') };
+    const b = (what, label, kids, go) => it[what] = h('button.btn', { type: 'button', title: label, 'aria-label': `${label}, deck ${n}`, 'data-mix': what + k, onclick: go }, kids);
+    it.shape = h('div.shape', { title: 'Click to jump', onclick: e => { const t = onDeck(k); if (!t) return; const r = it.shape.getBoundingClientRect(); work({ do: 'seek', k, v: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * t.long }); } }, it.wave, it.ring, it.mark, it.head);
+    it.rate = slide(`Speed, deck ${n}`, { min: .7, max: 1.42, step: .001, value: 1 }, (v, soft) => work({ do: 'rate', k, v }, soft)); it.speed = h('output'); it.knobs = [['vol', 'Volume', 0], ['high', 'High', 0], ['mid', 'Mid', 0], ['low', 'Low', 0], ['filter', 'Filter', -1]].map(([what, label, min]) => { const i = slide(`${label}, deck ${n}`, { min, max: 1, step: .01, 'data-mix': what + k, ondblclick: () => work({ do: 'set', k, what, v: { vol: .8, filter: 0 }[what] ?? .5 }) }, (v, soft) => work({ do: 'set', k, what, v }, soft)); i.what = what; return h('label', { title: 'Double-click to put it back' }, label, i); });
+    it.el = h('section.side', { 'aria-label': 'Deck ' + n }, h('header', null, h('i.letter', null, n), h('div', null, it.name, it.info)), it.shape,
+      h('div.line', null, b('play', 'Play', null, () => work({ do: mix.going(k) ? 'pause' : 'play', k })), b('cue', 'Cue', 'Cue', () => work({ do: 'cue', k })), b('sync', 'Match the beat', 'Sync', () => work({ do: 'sync', k })), b('loop', 'Loop four beats', 'Loop 4', () => work({ do: 'loop', k, v: 4 })), b('back', 'A touch later', '−', () => work({ do: 'nudge', k, v: -.015 })), b('on', 'A touch earlier', '+', () => work({ do: 'nudge', k, v: .015 }))),
+      h('label.tempo', null, h('span', null, 'Speed'), it.rate, it.speed), h('div.knobs', null, it.knobs)); return it;
+  };
+  const a = side('a'), b = side('b'), fade = slide('Crossfader', { min: 0, max: 1, step: .005, 'data-mix': 'fade', ondblclick: () => work({ do: 'fade', v: .5 }) }, (v, soft) => work({ do: 'fade', v }, soft)), crate = h('div.crate'), says = h('span.hint', { role: 'status' });
+  const files = h('input', { type: 'file', accept: 'audio/*,.mp3,.m4a,.ogg,.opus,.flac,.wav', multiple: true, hidden: true, onchange: () => { addTracks([...files.files]); files.value = ''; } });
+  rig = { a, b, fade, crate, says, el: h('div.rig', { ondragover: e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.stopPropagation(); } }, ondrop: e => { e.preventDefault(); e.stopPropagation(); document.body.classList.remove('dropping'); $('#app').classList.remove('dropping'); addTracks([...e.dataTransfer.files]); } }, h('div.sides', null, a.el, b.el), h('label.fader', null, h('span', null, 'A'), fade, h('span', null, 'B')), h('div.line', null, h('button.btn.zing', { type: 'button', onclick: () => files.click() }, icon('upload'), 'Add music'), files, says), crate) };
+  requestAnimationFrame(spin); return rig.el;
+}
+const onDeck = k => mix.tracks.find(t => t.id === mix.state?.[k].track);
+function drawMix() {
+  if (!rig?.el.isConnected || !mix.state) return; const m = mix.state;
+  for (const k of ['a', 'b']) {
+    const it = rig[k], d = m[k], t = onDeck(k), key = JSON.stringify([t?.id, t?.peaks]); it.name.textContent = t ? t.name : 'Nothing loaded'; it.el.classList.toggle('empty', !t);
+    if (it.key !== key) { it.key = key; const g = it.wave.getContext('2d'); g.clearRect(0, 0, 900, 120); g.fillStyle = getComputedStyle(it.wave).color; if (t) [...t.peaks].forEach((c, i) => { const tall = Math.max(2, parseInt(c, 36) / 35 * 116); g.fillRect(i * 3, (120 - tall) / 2, 2, tall); }); }
+    const put = (i, v) => { if (turning !== i) i.value = v; }; put(it.rate, d.rate); for (const l of it.knobs) { const i = l.querySelector('input'); put(i, d[i.what]); }
+    it.speed.textContent = t?.bpm ? `${(t.bpm * d.rate).toFixed(1)} bpm` : `${d.rate >= 1 ? '+' : '−'}${Math.abs((d.rate - 1) * 100).toFixed(1)}%`; const on = (b, v) => b.setAttribute('aria-pressed', String(v)); on(it.sync, d.sync); on(it.loop, !!d.loop); it.going = null;
+    for (const b of [it.play, it.cue, it.sync, it.loop, it.back, it.on, it.rate]) b.disabled = !t; if (t && !t.bpm) { it.sync.disabled = true; it.sync.title = 'No steady beat found. Set it with the pencil in the list.'; } else it.sync.title = 'Match the beat';
+    it.mark.hidden = !t; if (t) it.mark.style.left = d.cue / t.long * 100 + '%'; it.ring.hidden = !d.loop; if (d.loop && t) it.ring.style.cssText = `left:${d.loop.from / t.long * 100}%;width:${(d.loop.to - d.loop.from) / t.long * 100}%`;
+  }
+  if (turning !== rig.fade) rig.fade.value = m.x;
+  const list = JSON.stringify([mix.tracks.map(t => [t.id, t.name, t.bpm, t.user]), m.a.track, m.b.track]); if (rig.list === list) return; rig.list = list;
+  fill(rig.crate, mix.tracks.map(t => h('div.disc', null, h('span', null, h('b', null, t.name), h('small', null, `${spell(t.long)}${t.bpm ? `, ${t.bpm} bpm` : ''}, from ${t.user === S.me.id ? 'you' : user(t.user).name}`)), ...['a', 'b'].map(k => h('button.btn', { type: 'button', 'aria-label': `Put ${t.name} on deck ${k.toUpperCase()}`, 'aria-pressed': String(m[k].track === t.id), onclick: async () => { if (mix.going(k) && !await sure(`Deck ${k.toUpperCase()} is playing`, 'Everyone hears it stop if you swap the track now.', 'Swap it')) return; work({ do: 'load', k, track: t.id }); } }, k.toUpperCase())),
+    tap('pencil', `Beat of ${t.name}`, () => beatSheet(t)), (t.user === S.me.id || isAdmin()) && tap('trash-2', `Delete ${t.name}`, async () => { if (await sure(`Delete ${t.name}?`, 'It goes for everyone.', 'Delete')) attempt(() => api('DELETE', '/tracks/' + t.id)); }))), !mix.tracks.length && h('p.hint', null, 'Add some music, up to 10 minutes a track, then put one on each deck. Everyone in the call hears the mix, and anyone can work it.'));
+}
+function spin() {
+  if (!rig?.el.isConnected || !mix.state) { if (rig?.el.isConnected) requestAnimationFrame(spin); return; }
+  for (const k of ['a', 'b']) { const it = rig[k], t = onDeck(k), p = mix.pos(k), going = mix.going(k); if (it.going !== going) { it.going = going; it.play.replaceChildren(icon(going ? 'pause' : 'play')); it.play.title = going ? 'Pause' : 'Play'; it.play.setAttribute('aria-label', `${it.play.title}, deck ${k.toUpperCase()}`); it.el.classList.toggle('going', going); } it.head.hidden = !t; if (t) it.head.style.left = p / t.long * 100 + '%'; const text = !t ? 'Pick a track below' : mix.loading(mix.state[k]) ? 'Loading' : `${spell(p)}, ${spell(Math.max(0, t.long - p))} left`; if (it.info.textContent !== text) it.info.textContent = text; }
+  requestAnimationFrame(spin);
+}
+const KINDS = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac', wav: 'audio/wav' };
+async function addTracks(list) {
+  for (const f of list) {
+    const name = f.name.replace(/\.\w+$/, '').slice(0, 80) || 'Track', tell = t => { if (rig) rig.says.textContent = t; }, type = KINDS[/\.(\w+)$/.exec(f.name)?.[1].toLowerCase()] || f.type; if (f.size > S.maxFile) { toast(`${name} is too big. Files can be ${size(S.maxFile)} at most.`); continue; }
+    tell(`Listening to ${name}`); let about; try { about = await mix.study(await f.arrayBuffer()); } catch { toast(`${name} isn't a sound file this browser can play`); continue; }
+    if (about.long > 600) { toast(`${name} is longer than 10 minutes`); continue; }
+    await attempt(async () => { const up = await upload(new Blob([f], { type }), f.name, p => tell(`Sending ${name}, ${p}%`)).done; await api('POST', `/channels/${call.channel}/tracks`, { file: up.id, name, ...about }); });
+  }
+  if (rig) rig.says.textContent = '';
+}
+/** For when the guess at the beat was wrong. */
+function beatSheet(t) {
+  let taps = []; const bpm = h('input', { name: 'bpm', type: 'number', min: 40, max: 240, step: .01, value: t.bpm || '', placeholder: 'No steady beat', 'aria-label': 'Beats a minute' }), send = o => attempt(() => api('PATCH', '/tracks/' + t.id, o)), now = () => mix.tracks.find(x => x.id === t.id) || t, times = f => { if (+bpm.value) bpm.value = +(bpm.value * f).toFixed(2); };
+  const d = sheet(t.name, () => [h('form', { style: { display: 'grid', gap: '14px' }, onsubmit: async e => { e.preventDefault(); if (await send({ bpm: +bpm.value || 0 })) { toast('Saved'); d.close(); } } }, h('label', null, 'Beats a minute', bpm), h('div.line', null, h('button.btn', { type: 'button', onclick: () => times(.5) }, 'Half'), h('button.btn', { type: 'button', onclick: () => times(2) }, 'Double'), h('button.btn', { type: 'button', onclick: () => { const n = performance.now(); if (n - taps.at(-1) > 2000) taps = []; taps.push(n); if (taps.length > 3) bpm.value = (60_000 * (taps.length - 1) / (n - taps[0])).toFixed(1); } }, 'Tap along')), h('p.hint', null, 'Tap at least four times with the music, as it sounds at normal speed.'), h('button.btn.zing', null, 'Save')),
+    h('h3', null, 'If Sync lands beside the beat'), h('div.line', null, h('button.btn', { onclick: () => send({ first: now().first - .01 }) }, 'Beat is earlier'), h('button.btn', { onclick: () => send({ first: now().first + .01 }) }, 'Beat is later'), h('button.btn', { onclick: () => { const t = now(); if (t.bpm) send({ first: t.first + 30 / t.bpm }); } }, 'Half a beat over'))]);
 }
 
 // ---------- Sounds from online ----------

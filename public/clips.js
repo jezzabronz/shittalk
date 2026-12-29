@@ -1,7 +1,7 @@
 // Recording the call: everyone's voice, and if wanted the loops, synth and soundboard. It all stays on this device until it is saved.
 const MOST = 300;   // seconds
 
-export function makeClips({ loops, synth, call, changed, full }) {
+export function makeClips({ loops, synth, mix, call, changed, full }) {
   let now = null; const clips = { last: null, MOST, get on() { return !!now; }, get seconds() { return now ? Math.min(MOST, now.ctx.currentTime - now.from) : 0; } };
 
   clips.start = async extras => {
@@ -10,7 +10,7 @@ export function makeClips({ loops, synth, call, changed, full }) {
     // A second at a time, so that a long recording doesn't ask for all its memory at once.
     node.port.onmessage = ({ data: { at, mix } }) => { for (let i = 0, o = at - first; i < mix.length; i++, o++) if (o >= 0) (blocks[o / rate | 0] ||= new Float32Array(rate))[o % rate] = mix[i]; };
     bus.connect(node).connect(ctx.destination);   // it only outputs silence, but must be connected to run
-    if (extras) for (const out of [loops.desk.out, synth.out]) out?.connect(bus);
+    if (extras) for (const out of [loops.desk.out, synth.out, mix.out]) out?.connect(bus);
     // People come, go, mute and change microphones while this runs.
     const follow = () => {
       const want = call.heard(); for (const [t, v] of voices) if (!want.some(w => w.track === t)) { v.src.disconnect(); voices.delete(t); }
@@ -22,7 +22,7 @@ export function makeClips({ loops, synth, call, changed, full }) {
   /** Ends it and hands over { data, rate, long, channel }. */
   clips.stop = async () => {
     const it = now; if (!it) return null; const long = Math.min(MOST, it.ctx.currentTime - it.from); now = null; clearInterval(it.timer); call.recording = false; call.report();
-    for (const v of it.voices.values()) v.src.disconnect(); if (it.extras) for (const out of [loops.desk.out, synth.out]) try { out?.disconnect(it.bus); } catch { /* already gone */ } changed();
+    for (const v of it.voices.values()) v.src.disconnect(); if (it.extras) for (const out of [loops.desk.out, synth.out, mix.out]) try { out?.disconnect(it.bus); } catch { /* already gone */ } changed();
     await new Promise(r => setTimeout(r, 80)); it.node.disconnect(); it.bus.disconnect();
     const data = new Float32Array(Math.max(1, Math.round(long * it.rate))); it.blocks.forEach((b, i) => { const o = i * it.rate; if (o < data.length) data.set(o + b.length > data.length ? b.subarray(0, data.length - o) : b, o); });
     let top = 0; for (let i = 0; i < data.length; i++) top = Math.max(top, Math.abs(data[i])); const up = top > .001 ? Math.min(6, .9 / top) : 1; for (let i = 0; i < data.length; i++) data[i] *= up;

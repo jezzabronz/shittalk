@@ -12,3 +12,7 @@
 - The Windows app is built with [Electron](https://www.electronjs.org) and [uiohook-napi](https://github.com/SnosMe/uiohook-napi) (MIT Licenses). uiohook-napi contains [libuiohook](https://github.com/kwhat/libuiohook), GNU Lesser General Public License 3 or later. The texts are in `desktop/licences` and are installed with the app.
 
 The megaphone and the starter sounds were made for this project.
+
+## Freesound (only if an admin adds a key)
+
+Online sounds come from [Freesound](https://freesound.org) and are never stored on your server. Each sound has its own Creative Commons licence, shown beside it with its maker's name. Freesound's free keys are for non-commercial use, under [their terms](https://freesound.org/help/tos_api/).

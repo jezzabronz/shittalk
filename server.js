@@ -78,7 +78,7 @@ const cleanName = v => {
 const password = v => typeof v === 'string' && v.length >= 10 && v.length <= 200 ? v : no(400, 'Use a password of at least 10 characters');
 const emoji = v => { const e = str(v, 16, 'The emoji'); return /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e.replace('ℹ', '')) ? e : no(400, 'That is not an emoji'); };
 
-const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), mixes = limiter(60, 5_000), searches = limiter(40, 10_000), notes = limiter(400, 5_000), noteEnds = limiter(800, 5_000), uploads = limiter(40, 10 * 60_000);
+const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), mixes = limiter(60, 5_000), searches = limiter(40, 10_000), notes = limiter(400, 5_000), noteEnds = limiter(800, 5_000), turns = limiter(150, 5_000), uploads = limiter(40, 10 * 60_000);
 
 function address(req) {
   const from = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
@@ -338,7 +338,7 @@ on('DELETE', '/api/channels/:id', ({ me, args }) => {
   const c = enter(me, args[0]);
   if (c.kind === 'dm') no(400, 'Private chats can\'t be deleted');
   const files = db.all('SELECT f.id FROM files f JOIN messages m ON m.id = f.message WHERE m.channel = ?', c.id);
-  clearPads(c.id);
+  clearPads(c.id); const music = db.all('SELECT file FROM tracks WHERE channel = ?', c.id); db.run('DELETE FROM tracks WHERE channel = ?', c.id); music.forEach(t => forget(t.file)); mixing.delete(c.id);
   files.forEach(f => forget(f.id));
   db.run('DELETE FROM channels WHERE id = ?', c.id);
   for (const x of conns) if (x.voice?.channel === c.id) x.voice = null;
@@ -552,7 +552,8 @@ const isPlaying = c => padsOf(c).some(p => p.bars && (p.live || p.at > beatClock
 /** When the next change may happen: on the next bar, or right away with a fresh beat if all is quiet. */
 function nextBar(c) {
   const l = loopOf(c), soon = beatClock() + LEAD;
-  if (!isPlaying(c)) { db.run('UPDATE loops SET start = ? WHERE channel = ?', soon, c); return soon; }
+  const m = mixOf(c), kept = [m.a, m.b].some(d => d.sync && d.playing);   // a deck is keeping this beat, so don't start a new one
+  if (!isPlaying(c) && !kept) { db.run('UPDATE loops SET start = ? WHERE channel = ?', soon, c); return soon; }
   return l.start + Math.ceil((soon - l.start) / barOf(l.bpm)) * barOf(l.bpm);
 }
 function setPad(p, live) { if (!!p.live !== live) db.run('UPDATE pads SET at = ?, live = ? WHERE id = ?', nextBar(p.channel), live ? 1 : 0, p.id); }
@@ -563,12 +564,47 @@ function setTempo(c, bpm) {
   db.run('UPDATE loops SET bpm = ?, start = ? WHERE channel = ?', bpm, at - bars * barOf(bpm), c);
   db.run('UPDATE pads SET at = ? WHERE channel = ? AND live = 1', at, c);
 }
+// ---------- The mixing deck ----------
+// Two decks anyone in the call can work. The server only keeps where each one is; the apps do the playing.
+const CRATE = 40, blankDeck = () => ({ track: null, pos: 0, at: 0, rate: 1, playing: false, cue: 0, loop: null, sync: false, vol: .8, low: .5, mid: .5, high: .5, filter: 0 }), mixing = new Map();
+const mixOf = c => { let m = mixing.get(c); if (!m) { const kept = db.get('SELECT state FROM decks WHERE channel = ?', c); mixing.set(c, m = kept ? JSON.parse(kept.state) : { a: blankDeck(), b: blankDeck(), x: .5 }); } return m; };
+const mixView = c => ({ t: 'mix', channel: c, ...mixOf(c) }), crateView = c => ({ t: 'crate', channel: c, tracks: db.all('SELECT id, name, file, user, long, bpm, first, peaks FROM tracks WHERE channel = ? ORDER BY name COLLATE NOCASE', c) });
+const tellMix = c => { db.run('INSERT INTO decks VALUES (?, ?) ON CONFLICT DO UPDATE SET state = excluded.state', c, JSON.stringify(mixOf(c))); tell(mixView(c), inCall(c)); };
+const trackOf = d => d.track ? db.get('SELECT * FROM tracks WHERE id = ?', d.track) : null;
+function deckAt(d, t) { if (!d.playing) return d.pos; let p = d.pos + Math.max(0, t - d.at) / 1000 * d.rate; if (d.loop && d.pos < d.loop.to && p >= d.loop.to) p = d.loop.from + (p - d.loop.from) % (d.loop.to - d.loop.from); return p; }
+/** Pins a deck to where it will be a moment from now, so that everyone makes the change together. */
+function pin(d, wait = LEAD) { const at = beatClock() + wait; d.pos = Math.max(0, deckAt(d, at)); d.at = at; }
+/** Matches a deck's speed, and its beat if it is moving, to the other deck. If that one is quiet, or following too, to the loops. */
+function lineUp(c, k) {
+  const m = mixOf(c), d = m[k], o = m[k === 'a' ? 'b' : 'a'], t = trackOf(d), ot = trackOf(o); if (!d.sync || !t?.bpm) return;
+  const other = o.playing && !o.sync && ot?.bpm && deckAt(o, beatClock()) < ot.long, l = loopOf(c), goal = other ? ot.bpm * o.rate : l.bpm; let rate = goal / t.bpm; while (rate > 1.42) rate /= 2; while (rate < .7) rate *= 2; d.rate = rate; if (!d.playing) return;
+  const beat = other ? (deckAt(o, d.at) - ot.first) * ot.bpm / 60 : (d.at - l.start) * l.bpm / 60_000, mine = (d.pos - t.first) * t.bpm / 60, half = t.bpm * rate / goal, off = ((beat * half - mine) % 1 + 1.5) % 1 - .5; d.pos += off * 60 / t.bpm; if (d.pos < 0) d.pos += 60 / t.bpm;
+}
+/** The other deck follows along if it is set to. */
+const lineUpOther = (c, k) => { const o = k === 'a' ? 'b' : 'a', d = mixOf(c)[o]; if (d.sync && d.playing) { pin(d); lineUp(c, o); } else if (d.sync) lineUp(c, o); };
+function workDeck(c, m) {
+  const all = mixOf(c), span = (v, lo, hi) => Number.isFinite(+v) ? Math.max(lo, Math.min(hi, +v)) : no(400, 'That can\'t be used'); if (m.do === 'fade') { all.x = span(m.v, 0, 1); return; }
+  if (!['a', 'b'].includes(m.k)) return; const k = m.k, d = all[k];
+  if (m.do === 'load') { const t = db.get('SELECT * FROM tracks WHERE id = ? AND channel = ?', int(m.track), c) || no(404, 'That track is gone'); Object.assign(d, { track: t.id, pos: 0, at: 0, rate: 1, playing: false, cue: 0, loop: null }); lineUp(c, k); return; }
+  if (m.do === 'set') { if (['vol', 'low', 'mid', 'high'].includes(m.what)) d[m.what] = span(m.v, 0, 1); else if (m.what === 'filter') d.filter = Math.abs(+m.v) < .04 ? 0 : span(m.v, -1, 1); return; }
+  const t = trackOf(d); if (!t) return; const here = Math.min(t.long, deckAt(d, beatClock())), going = d.playing && here < t.long - .02;
+  if (m.do === 'play') { if (going) return; Object.assign(d, { pos: here >= t.long - .02 ? 0 : here, at: beatClock() + LEAD, playing: true }); lineUp(c, k); }
+  else if (m.do === 'pause') Object.assign(d, { pos: here, playing: false });
+  else if (m.do === 'cue') { if (going) Object.assign(d, { pos: d.cue, playing: false, loop: null }); else d.cue = d.pos = here; }   // moving: back to the mark. Still: the mark is here.
+  else if (m.do === 'seek') { d.pos = span(m.v, 0, t.long); d.loop = null; if (going) { d.at = beatClock() + LEAD; lineUp(c, k); } else d.playing = false; }
+  else if (m.do === 'rate') { if (going) pin(d); d.sync = false; d.rate = span(m.v, .7, 1.42); }
+  else if (m.do === 'nudge') { if (!going) return; pin(d); d.pos = Math.max(0, d.pos + span(m.v, -.1, .1)); d.sync = false; return; }
+  else if (m.do === 'sync') { d.sync = !d.sync && !!t.bpm; if (going) pin(d); lineUp(c, k); }
+  else if (m.do === 'loop') { if (going) pin(d); if (d.loop) d.loop = null; else { const beat = 60 / (t.bpm || 120), n = [1, 2, 4, 8, 16].includes(m.v) ? m.v : 4, from = Math.max(0, t.first + Math.floor((d.pos - t.first) / beat + .02) * beat), to = from + beat * n; if (to <= t.long) d.loop = { from, to }; } }
+  if (m.do !== 'loop') lineUpOther(c, k);
+}
 function clearPads(c) { const files = db.all('SELECT file FROM pads WHERE channel = ?', c); db.run('DELETE FROM pads WHERE channel = ?', c); files.forEach(f => forget(f.file)); }
 /** Pads stop a minute after the last person leaves, and are gone after an hour. */
 function sweepLoops() {
   const now = beatClock();
   for (const l of db.all('SELECT * FROM loops')) {
     if ([...conns].some(inCall(l.channel))) { if (l.empty) db.run('UPDATE loops SET empty = NULL WHERE channel = ?', l.channel); continue; }
+    if (l.empty && now - l.empty > 60_000) { const m = mixOf(l.channel); if (m.a.playing || m.b.playing) { for (const d of [m.a, m.b]) { d.pos = Math.max(0, deckAt(d, l.empty)); d.playing = false; } tellMix(l.channel); } }
     if (!l.empty) db.run('UPDATE loops SET empty = ? WHERE channel = ?', now, l.channel);
     else if (now - l.empty > LOOPS_KEPT) { clearPads(l.channel); db.run('DELETE FROM loops WHERE channel = ?', l.channel); } else if (now - l.empty > 60_000) db.run('UPDATE pads SET live = 0 WHERE channel = ?', l.channel);
   }
@@ -602,6 +638,24 @@ on('POST', '/api/pads/:id/keep', ({ me, args, body }) => {
   tell({ t: 'sounds', sounds: sounds() });
   return { ok: true };
 });
+on('POST', '/api/channels/:id/tracks', ({ me, args, body }) => {
+  const c = enter(me, args[0]); present(me, c.id); if (db.get('SELECT COUNT(*) n FROM tracks WHERE channel = ?', c.id).n >= CRATE) no(400, `There is room for ${CRATE} tracks. Delete one first.`);
+  const name = str(body.name, 80, 'The name'), long = +body.long, bpm = beats(body.bpm), first = +body.first; if (!(long > .5 && long <= 601)) no(400, 'Tracks can be up to 10 minutes long'); if (!(first >= 0 && first < 5) || !/^[0-9a-z]{300}$/.test(body.peaks)) no(400, 'That track can\'t be used');
+  const f = own(me, body.file, 'track', /^audio\//); db.run('INSERT INTO tracks (channel, name, file, user, long, bpm, first, peaks) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', c.id, name, f.id, me.id, long, bpm, first, body.peaks); tell(crateView(c.id), inCall(c.id));
+  return { ok: true };
+});
+const aTrack = (me, id) => { const t = db.get('SELECT * FROM tracks WHERE id = ?', int(id)) || no(404, 'That track is gone'); enter(me, t.channel); return t; };
+on('PATCH', '/api/tracks/:id', ({ me, args, body }) => {
+  const t = aTrack(me, args[0]); present(me, t.channel); const bpm = body.bpm === undefined ? t.bpm : beats(body.bpm), beat = 60 / (bpm || 120), first = body.first === undefined ? t.first : ((+body.first || 0) % beat + beat) % beat;
+  db.run('UPDATE tracks SET bpm = ?, first = ? WHERE id = ?', bpm, first, t.id); tell(crateView(t.channel), inCall(t.channel)); for (const k of ['a', 'b']) { const d = mixOf(t.channel)[k]; if (d.track === t.id && d.sync) { if (d.playing) pin(d); lineUp(t.channel, k); } } tellMix(t.channel);
+  return { ok: true };
+});
+on('DELETE', '/api/tracks/:id', ({ me, args }) => {
+  const t = aTrack(me, args[0]); if (t.user !== me.id) admin(me); const m = mixOf(t.channel), on = ['a', 'b'].filter(k => m[k].track === t.id); if (on.some(k => m[k].playing && deckAt(m[k], beatClock()) < t.long)) no(400, 'That track is playing. Stop it first.');
+  for (const k of on) Object.assign(m[k], { track: null, pos: 0, playing: false, loop: null, cue: 0, rate: 1 }); db.run('DELETE FROM tracks WHERE id = ?', t.id); forget(t.file); tell(crateView(t.channel), inCall(t.channel)); if (on.length) tellMix(t.channel);
+  return { ok: true };
+});
+const beats = v => +v === 0 ? 0 : +v >= 40 && +v <= 240 ? Math.round(v * 100) / 100 : no(400, 'The beat goes from 40 to 240 a minute');
 const tempo = v => Number.isInteger(v) && v >= 60 && v <= 180 ? v : no(400, 'The speed goes from 60 to 180');
 
 // Calls
@@ -747,7 +801,7 @@ function heard(c, m) {
         tell({ t: 'ring', channel: ch.id, user: c.user.id }, x => x.user.id === other);
         if (db.get('SELECT notify FROM users WHERE id = ? AND banned = 0', other)?.notify !== 'none') push(other, { title: `${c.user.name} is calling`, body: 'Tap to answer', channel: ch.id, tag: 'ring' + ch.id });
       }
-      if (was !== ch.id) { db.run('UPDATE loops SET empty = NULL WHERE channel = ?', ch.id); send(c, loopView(ch.id)); }
+      if (was !== ch.id) { db.run('UPDATE loops SET empty = NULL WHERE channel = ?', ch.id); send(c, loopView(ch.id)); send(c, crateView(ch.id)); send(c, mixView(ch.id)); }
     } else c.voice = null;
     tellVoices();
   } else if (m.t === 'honk') {
@@ -755,6 +809,8 @@ function heard(c, m) {
     if (!s) return;
     if (honks.hit('u' + c.user.id)) return send(c, { t: 'error', text: "That's enough. Wait a few seconds." });
     tell({ t: 'honk', ...(s.web ? { web: s.web } : { sound: m.sound < 0 ? -s.id : s.id }), user: c.user.id }, x => x.voice?.channel === c.voice.channel);
+  } else if (m.t === 'mix') {
+    const here = c.voice?.channel; if (!here) return; if (!turns.hit('u' + c.user.id)) workDeck(here, m); tellMix(here);
   } else if (m.t === 'note') {   // the synth: notes go to the others in the call, whose apps play them
     const here = c.voice?.channel, now = beatClock(), part = (v, d = 0) => Math.round(Math.max(0, Math.min(1, +v || d)) * 1000) / 1000, s = m.s || {}; if (!here || !Array.isArray(m.n) || (m.on ? notes : noteEnds).hit('u' + c.user.id)) return;
     tell({ t: 'note', user: c.user.id, on: !!m.on, n: [...new Set(m.n.slice(0, 128))].filter(n => Number.isInteger(n) && n >= 0 && n < 128).slice(0, 24), v: part(m.v), at: Math.abs(m.at - now) < 3000 ? +m.at : now, first: Math.abs(m.first - now) < DAY ? +m.first : now,
@@ -762,7 +818,7 @@ function heard(c, m) {
   } else if (['pad', 'volume', 'tempo', 'quiet'].includes(m.t)) {   // working the loop pads
     const here = c.voice?.channel; if (!here) return;
     if (mixes.hit('u' + c.user.id)) return send(c, loopView(here));   // puts their screen right again
-    if (m.t === 'tempo') setTempo(here, tempo(m.bpm));
+    if (m.t === 'tempo') { setTempo(here, tempo(m.bpm)); const x = mixOf(here); if (x.a.sync || x.b.sync) { for (const k of ['a', 'b']) if (x[k].sync) { if (x[k].playing) pin(x[k]); lineUp(here, k); } tellMix(here); } }
     else if (m.t === 'quiet') { const at = nextBar(here); db.run('UPDATE pads SET live = 0, at = ? WHERE channel = ? AND live = 1', at, here); }
     else {
       const p = pad(c.user, m.id); if (p.channel !== here) return;
