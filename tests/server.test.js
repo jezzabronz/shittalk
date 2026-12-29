@@ -67,7 +67,7 @@ test('another website can\'t act for you', async () => {
   assert.equal((await ann.post('/api/dm', { user: ids.Bob }, { origin: 'https://evil.example' })).status, 403);
   const ws = new WebSocket(base.replace('http', 'ws') + '/live', { headers: { cookie: ann.cookie, origin: 'https://evil.example' } }); assert.match((await new Promise(r => ws.on('error', r))).message, /401/);
   assert.match(ann.set, /HttpOnly; SameSite=Strict/);
-  const page = await nobody.get('/'); assert.match(page.head.get('content-security-policy'), /script-src 'self';/); assert.doesNotMatch(page.text, /\{\{/);
+  const page = await nobody.get('/'); assert.match(page.head.get('content-security-policy'), /script-src 'self' 'wasm-unsafe-eval';/); assert.doesNotMatch(page.text, /\{\{/);
 });
 test('chat: send, reply, react, edit, delete, unread', async () => {
   const { message: m } = await ann.post(`/api/channels/${text}/messages`, { text: ' <b>hi</b> @Bob ' });

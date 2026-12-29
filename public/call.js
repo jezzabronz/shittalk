@@ -1,4 +1,30 @@
 // Voice, video and screen sharing, through the LiveKit media server.
+import { RnnoiseWorkletNode, loadRnnoise } from './noise.js?v={{v}}';
+
+/** Takes background noise out of the microphone, on this device, before anything is sent. */
+function quieter() {
+  let ctx, node;
+  const it = {
+    name: 'quieter', processedTrack: undefined,
+    async init({ track }) {
+      try {
+        ctx = new AudioContext({ sampleRate: 48000 });   // the filter only understands this rate
+        const [wasmBinary] = await Promise.all([
+          loadRnnoise({ url: '/rnnoise.wasm?v={{v}}', simdUrl: '/rnnoise_simd.wasm?v={{v}}' }), ctx.audioWorklet.addModule('/noise-worklet.js?v={{v}}'),
+          Promise.race([ctx.resume(), new Promise((_, no) => setTimeout(no, 3000, new Error('The sound engine did not start')))]),
+        ]);
+        node = new RnnoiseWorkletNode(ctx, { maxChannels: 1, wasmBinary });
+        const out = new MediaStreamAudioDestinationNode(ctx, { channelCount: 1 });
+        ctx.createMediaStreamSource(new MediaStream([track])).connect(node).connect(out);
+        it.processedTrack = out.stream.getAudioTracks()[0];
+        const own = ctx; own.onstatechange = () => { if (own.state !== 'running' && own.state !== 'closed') own.resume().catch(() => {}); };
+      } catch (e) { console.warn('Using the browser\'s own noise filter', e); await it.destroy(); }
+    },
+    async restart(o) { await it.destroy(); await it.init(o); },
+    async destroy() { it.processedTrack = undefined; node?.destroy(); node = null; const old = ctx; ctx = null; if (old && old.state !== 'closed') await old.close().catch(() => {}); },
+  };
+  return it;
+}
 export function makeCall({ api, changed, toast, live }) {
   const LK = window.LivekitClient, ears = document.getElementById('ears');
   const prefs = JSON.parse(localStorage.getItem('call') || '{}');
@@ -28,6 +54,16 @@ export function makeCall({ api, changed, toast, live }) {
     call.camera = !!me?.isCameraEnabled; call.screen = !!me?.isScreenShareEnabled;
     call.report(); changed();
   }
+  const micSetup = () => { const plain = prefs.noise === 'off'; return { deviceId: prefs.mic || undefined, echoCancellation: true, noiseSuppression: !plain, autoGainControl: !plain }; };
+  // One change at a time, so a quick tap of push to talk can't end with the microphone left on.
+  let queue = Promise.resolve();
+  const setMic = on => queue = queue.catch(() => {}).then(async () => {
+    const room = call.room, me = room?.localParticipant; if (!me) return;
+    if (!on || me.getTrackPublication(LK.Track.Source.Microphone)) return void await me.setMicrophoneEnabled(on);
+    const [track] = await me.createTracks({ audio: micSetup() });
+    try { if (strong()) await track.setProcessor(quieter()); if (call.room !== room) return track.stop(); await me.publishTrack(track); } catch (e) { track.stop(); throw e; }
+  });
+  const strong = () => !prefs.noise || prefs.noise === 'strong';
   const trouble = (e, what) => {
     console.error(e);
     const name = e?.name;
@@ -43,7 +79,7 @@ export function makeCall({ api, changed, toast, live }) {
     Object.assign(call, { channel: id, state: 'joining', camera: false, screen: false }); changed();
     const room = new LK.Room({
       adaptiveStream: true, dynacast: true, disconnectOnPageLeave: true,
-      audioCaptureDefaults: { deviceId: prefs.mic || undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audioCaptureDefaults: micSetup(),
       videoCaptureDefaults: { deviceId: prefs.camera || undefined, resolution: LK.VideoPresets.h720.resolution },
       audioOutput: prefs.speaker ? { deviceId: prefs.speaker } : undefined,
     });
@@ -67,7 +103,7 @@ export function makeCall({ api, changed, toast, live }) {
       await room.connect(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`, token);
       if (turn !== wanted) { room.disconnect(); return; }
       call.room = room; call.state = 'on'; call.report(); call.blip(420, 640, 860); lock(true); changed();
-      try { await room.localParticipant.setMicrophoneEnabled(!call.muted && !prefs.ptt); } catch (e) { call.muted = true; trouble(e, 'mic'); }
+      try { await setMic(!call.muted && !prefs.ptt); } catch (e) { call.muted = true; trouble(e, 'mic'); }
       sync();
     } catch (e) {
       console.error(e); room.disconnect();
@@ -83,12 +119,14 @@ export function makeCall({ api, changed, toast, live }) {
     try { await room?.disconnect(); } finally { call.leaving = false; }
   };
 
-  const mic = async on => { try { await call.room?.localParticipant.setMicrophoneEnabled(on); } catch (e) { call.muted = true; trouble(e, 'mic'); } sync(); };
+  const mic = async on => { try { await setMic(on); } catch (e) { call.muted = true; trouble(e, 'mic'); } sync(); };
   call.mute = async (to = !call.muted) => { call.muted = to; if (!to && call.deaf) { call.deaf = false; levels(); } call.blip(to ? 300 : 500); if (!prefs.ptt) await mic(!to); else sync(); };
   call.deafen = async () => { if (!call.deaf) call.blip(300, 200); call.deaf = !call.deaf; levels(); if (call.deaf && !call.muted) { call.muted = call.byDeaf = true; await mic(false); } else if (!call.deaf && call.byDeaf) { call.byDeaf = false; call.muted = false; await mic(!prefs.ptt); } sync(); };
   call.video = async () => { try { await call.room.localParticipant.setCameraEnabled(!call.camera); } catch (e) { trouble(e, 'camera'); } sync(); };
   call.canShare = !!navigator.mediaDevices?.getDisplayMedia && !/Android|iPhone|iPad/.test(navigator.userAgent);
-  call.share = async () => { try { await call.room.localParticipant.setScreenShareEnabled(!call.screen, { audio: true, resolution: LK.ScreenSharePresets.h1080fps30.resolution, contentHint: 'detail', selfBrowserSurface: 'exclude', surfaceSwitching: 'include', systemAudio: 'include' }); } catch (e) { trouble(e, 'screen'); } sync(); };
+  // The whole computer's sound includes this call, and everyone would hear themselves. Offer it only where the browser can leave the call out.
+  const ownOut = !!navigator.mediaDevices?.getSupportedConstraints?.().restrictOwnAudio;
+  call.share = async () => { try { await call.room.localParticipant.setScreenShareEnabled(!call.screen, { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, ...(ownOut && { restrictOwnAudio: true }) }, resolution: LK.ScreenSharePresets.h1080fps30.resolution, contentHint: 'detail', selfBrowserSurface: 'exclude', surfaceSwitching: 'include', systemAudio: ownOut ? 'include' : 'exclude' }); } catch (e) { trouble(e, 'screen'); } sync(); };
   call.facing = async () => { const t = call.room?.localParticipant.getTrackPublication(LK.Track.Source.Camera)?.track; if (t) { call.back = !call.back; try { await t.restartTrack({ facingMode: call.back ? 'environment' : 'user' }); } catch (e) { trouble(e, 'camera'); } changed(); } };
   call.volume = (id, v) => { call.volumes[id] = v; keep(); levels(); };
   call.set = async (key, v) => {
@@ -97,6 +135,10 @@ export function makeCall({ api, changed, toast, live }) {
     try {
       const kind = { mic: 'audioinput', camera: 'videoinput', speaker: 'audiooutput' }[key];
       if (kind) await call.room.switchActiveDevice(kind, v || 'default');
+      if (key === 'noise') await (queue = queue.catch(() => {}).then(async () => {
+        const track = call.room?.localParticipant.getTrackPublication(LK.Track.Source.Microphone)?.track; if (!track) return;
+        await track.stopProcessor(); await track.restartTrack(micSetup()); if (strong()) await track.setProcessor(quieter());
+      }));
       if (key === 'ptt') await mic(!v && !call.muted);
     } catch (e) { console.error(e); toast('Could not switch to that device'); }
   };

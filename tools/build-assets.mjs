@@ -5,6 +5,10 @@ const find = n => { const f = `node_modules/lucide-static/icons/${n}.svg`; if (!
 fs.writeFileSync('public/icons.svg', `<svg xmlns="http://www.w3.org/2000/svg">${names.map(n => `<symbol id="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${/<svg[^>]*>([\s\S]*)<\/svg>/.exec(find(n))[1].replace(/\s*\n\s*/g, '')}</symbol>`).join('\n')}</svg>\n`);
 fs.copyFileSync('node_modules/@fontsource-variable/onest/files/onest-latin-wght-normal.woff2', 'public/onest.woff2');
 fs.writeFileSync('public/livekit.js', fs.readFileSync('node_modules/livekit-client/dist/livekit-client.umd.js', 'utf8').replace(/\n\/\/# sourceMappingURL=.*/, ''));
+const noise = 'node_modules/@sapphi-red/web-noise-suppressor/';
+for (const [from, to] of [['index.js', 'noise.js'], ['rnnoise/workletProcessor.js', 'noise-worklet.js']]) fs.writeFileSync('public/' + to, fs.readFileSync(noise + 'dist/' + from, 'utf8').replace(/\n\/\/# sourceMappingURL=.*/, ''));
+for (const f of ['rnnoise.wasm', 'rnnoise_simd.wasm']) fs.copyFileSync(noise + 'dist/' + f, 'public/' + f);
+fs.copyFileSync(noise + 'LICENSE', 'licences/web-noise-suppressor.txt');
 fs.copyFileSync('node_modules/@fontsource-variable/onest/LICENSE', 'licences/onest.txt');
 fs.copyFileSync('node_modules/lucide-static/LICENSE', 'licences/lucide.txt');
 fs.copyFileSync(fs.existsSync('node_modules/livekit-client/LICENSE') ? 'node_modules/livekit-client/LICENSE' : '/dev/null', 'licences/livekit-client.txt');
