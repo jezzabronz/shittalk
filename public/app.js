@@ -371,7 +371,7 @@ function drawStage() {
   box.classList.toggle('focus', !!S.big); shape();
   const b = (i, label, go, cls, pressed) => h('button', { type: 'button', title: label, 'aria-label': label, class: cls || '', 'aria-pressed': pressed == null ? null : String(!!pressed), onclick: go }, icon(i));
   bar.replaceChildren(...[call.silent && h('button.btn.zing', { style: { width: 'auto' }, onclick: call.unblock }, 'Turn on sound'), b(call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', () => call.mute(), call.muted ? 'off' : '', call.muted), b(call.deaf ? 'headphone-off' : 'headphones', call.deaf ? 'Hear again' : 'Stop hearing', () => call.deafen(), call.deaf ? 'off' : '', call.deaf),
-    b(call.camera ? 'video' : 'video-off', call.camera ? 'Turn camera off' : 'Turn camera on', () => call.video(), call.camera ? 'on' : '', call.camera), touch && call.camera && b('camera', 'Switch camera', () => call.facing()), call.canShare && b(call.screen ? 'monitor-off' : 'monitor-up', call.screen ? 'Stop sharing' : 'Share your screen', () => call.share(), call.screen ? 'on' : '', call.screen), b('megaphone', 'Soundboard', honks), b('phone-off', 'Leave', () => call.leave(), 'leave')].filter(Boolean));
+    b(call.camera ? 'video' : 'video-off', call.camera ? 'Turn camera off' : 'Turn camera on', () => call.video(), call.camera ? 'on' : '', call.camera), touch && call.camera && b('camera', 'Switch camera', () => call.facing()), call.canShare && b(call.screen ? 'monitor-off' : 'monitor-up', call.screen ? 'Stop sharing' : 'Share your screen', () => call.screen ? call.share() : shareSheet(), call.screen ? 'on' : '', call.screen), b('megaphone', 'Soundboard', honks), b('phone-off', 'Leave', () => call.leave(), 'leave')].filter(Boolean));
   if (call.state === 'reconnecting') bar.prepend(h('span.hint', { style: { 'align-self': 'center' } }, 'Reconnecting'));
   talking();
 }
@@ -415,6 +415,24 @@ async function invites() {
     h('label', null, 'How many people can use it', h('select', { name: 'uses' }, [[1, 'Just one'], [5, '5'], [10, '10'], [25, '25']].map(([v, t]) => h('option', { value: v }, t)))), h('label', null, 'It works for', h('select', { name: 'days' }, [[1, '1 day'], [7, '7 days'], [30, '30 days']].map(([v, t]) => h('option', { value: v, selected: v === 7 }, t)))), h('button.btn.zing', null, 'Make a link')),
     list.length > 0 && h('h3', null, 'Links that still work'), ...list.map(i => h('div.line', null, h('span.grow1', null, `${i.uses} left`, h('br'), h('span.hint', null, `until ${new Date(i.expires).toLocaleDateString([], { day: 'numeric', month: 'long' })}`)), h('button.btn', { onclick: () => share('Your invite link', 'Anyone with this link can join until it runs out.', i.code) }, 'Show'), h('button.btn', { onclick: () => attempt(async () => { await api('DELETE', '/invites/' + i.code); list = list.filter(x => x !== i); d.redraw(); }) }, 'Cancel it')))]);
 }
+
+// ---------- Sharing a screen ----------
+function shareSheet() {
+  call.lookUpFormats();
+  const last = call.prefs.share || 'text';
+  const d = sheet('Share your screen', () => [...[
+    ['text', 'Sharp', 'Desktops, documents and browsing. 1080p, up to 30 frames a second.'],
+    ['smooth', 'Smooth', 'Games and video. 1080p, up to 60 frames a second.'],
+    ['best', 'Smooth and sharper', 'A strong PC and fast internet. 1440p, up to 60 frames a second.'],
+  ].map(([k, name, text]) => h('button.btn', { class: 'share' + (k === last ? ' zing' : ''), onclick: () => { d.close(); call.share(k); } }, h('b', null, name), h('span', null, text))), h('p.hint', null, 'Next, your browser asks what to show. Nothing is shared until you choose.')]);
+}
+setInterval(async () => {
+  if (!call.screen) return;
+  const own = [...tiles.entries()].find(([k]) => k === 'screen' + S.me?.id)?.[1], s = own && await call.shareStats().catch(() => null); if (!s) return;
+  let line = own.querySelector('.rate'); if (!line) own.append(line = h('span.rate'));
+  line.textContent = `${s.height}p, ${s.fps} fps` + (s.hardware === true ? ', graphics card' : s.hardware === false ? ', processor' : '') + ({ cpu: '. This PC is struggling', bandwidth: '. Your internet is the limit' }[s.held] || '');
+  line.title = [s.codec, s.by].filter(Boolean).join(', ');
+}, 2000);
 
 // ---------- Settings ----------
 async function settings() {

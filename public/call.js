@@ -85,7 +85,8 @@ export function makeCall({ api, changed, toast, live }) {
     });
     const E = LK.RoomEvent;
     room.on(E.TrackSubscribed, (track, _, p) => { if (track.kind === 'audio') { const el = track.attach(); el.dataset.who = p.identity; ears.append(el); levels(); } changed(); })
-      .on(E.TrackUnsubscribed, track => { track.detach().forEach(el => el.remove()); ears.querySelectorAll('audio').forEach(el => el.srcObject || el.remove()); changed(); })
+      .on(E.TrackUnsubscribed, track => { track.detach().forEach(el => el.remove()); ears.querySelectorAll('audio').forEach(el => el.srcObject || el.remove()); setTimeout(changed); })
+      .on(E.TrackUnpublished, () => setTimeout(changed))   // once the library has let go of it
       .on(E.ParticipantConnected, () => { call.blip(520, 780); changed(); }).on(E.ParticipantDisconnected, () => { call.blip(600, 400); changed(); })
       .on(E.ActiveSpeakersChanged, () => changed('talking')).on(E.TrackMuted, () => changed()).on(E.TrackUnmuted, () => changed())
       .on(E.LocalTrackPublished, sync).on(E.LocalTrackUnpublished, sync)
@@ -102,7 +103,7 @@ export function makeCall({ api, changed, toast, live }) {
       const { token } = await api('POST', `/channels/${id}/call`);
       await room.connect(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`, token);
       if (turn !== wanted) { room.disconnect(); return; }
-      call.room = room; call.state = 'on'; call.report(); call.blip(420, 640, 860); lock(true); changed();
+      call.lookUpFormats(); call.room = room; call.state = 'on'; call.report(); call.blip(420, 640, 860); lock(true); changed();
       try { await setMic(!call.muted && !prefs.ptt); } catch (e) { call.muted = true; trouble(e, 'mic'); }
       sync();
     } catch (e) {
@@ -126,7 +127,48 @@ export function makeCall({ api, changed, toast, live }) {
   call.canShare = !!navigator.mediaDevices?.getDisplayMedia && !/Android|iPhone|iPad/.test(navigator.userAgent);
   // The whole computer's sound includes this call, and everyone would hear themselves. Offer it only where the browser can leave the call out.
   const ownOut = !!navigator.mediaDevices?.getSupportedConstraints?.().restrictOwnAudio;
-  call.share = async () => { try { await call.room.localParticipant.setScreenShareEnabled(!call.screen, { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, ...(ownOut && { restrictOwnAudio: true }) }, resolution: LK.ScreenSharePresets.h1080fps30.resolution, contentHint: 'detail', selfBrowserSurface: 'exclude', surfaceSwitching: 'include', systemAudio: ownOut ? 'include' : 'exclude' }); } catch (e) { trouble(e, 'screen'); } sync(); };
+  // What people can pick when they share. "motion" keeps frames coming, "text" keeps letters sharp.
+  call.shareKinds = {
+    text: { width: 1920, height: 1080, fps: 30, rate: 5_000_000, hint: 'text' },
+    smooth: { width: 1920, height: 1080, fps: 60, rate: 10_000_000, hint: 'motion' },
+    best: { width: 2560, height: 1440, fps: 60, rate: 18_000_000, hint: 'motion' },
+  };
+  /** The video format this device's graphics hardware can make, if any. Everyone can play H.264 and VP8. */
+  async function format(k) {
+    const has = type => RTCRtpSender.getCapabilities?.('video')?.codecs.some(c => c.mimeType.toLowerCase() === type);
+    for (const [name, contentType] of [['h264', 'video/h264;level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034'], ['h264', 'video/h264;level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f']]) {
+      try { if (has('video/' + name) && (await navigator.mediaCapabilities.encodingInfo({ type: 'webrtc', video: { contentType, width: k.width, height: k.height, bitrate: k.rate, framerate: k.fps } })).powerEfficient) return name; } catch { /* this browser can't say */ }
+    }
+    return k.hint === 'motion' && has('video/h264') ? 'h264' : 'vp8';
+  }
+  let formats = {};
+  call.lookUpFormats = async () => { for (const [n, k] of Object.entries(call.shareKinds)) formats[n] ||= await format(k); };
+  call.share = async kind => {
+    const me = call.room?.localParticipant; if (!me) return;
+    try {
+      if (call.screen) await me.setScreenShareEnabled(false);
+      else {
+        const k = call.shareKinds[kind] || call.shareKinds.text; prefs.share = kind; keep();
+        // Ask for the screen straight away: browsers only allow it right after a click.
+        await me.setScreenShareEnabled(true, {
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, ...(ownOut && { restrictOwnAudio: true }) },
+          resolution: { width: k.width, height: k.height, frameRate: k.fps }, contentHint: k.hint, selfBrowserSurface: 'exclude', surfaceSwitching: 'include', systemAudio: ownOut ? 'include' : 'exclude',
+        }, {
+          videoCodec: formats[kind] || 'vp8', screenShareEncoding: { maxBitrate: k.rate, maxFramerate: k.fps, priority: 'high' },
+          simulcast: k.hint === 'text',   // a second, smaller copy costs frames
+          degradationPreference: k.hint === 'text' ? 'maintain-resolution' : 'maintain-framerate',
+          audioPreset: LK.AudioPresets.musicHighQualityStereo, dtx: false,
+        });
+      }
+    } catch (e) { trouble(e, 'screen'); }
+    sync();
+  };
+  /** How your own screen share is really going out. */
+  call.shareStats = async () => {
+    const t = call.room?.localParticipant.getTrackPublication(LK.Track.Source.ScreenShare)?.track; if (!t?.sender) return null;
+    const all = [...(await t.sender.getStats()).values()], out = all.filter(s => s.type === 'outbound-rtp' && s.kind === 'video' && s.frameHeight).sort((a, b) => b.frameHeight - a.frameHeight)[0];
+    return out && { height: out.frameHeight, fps: Math.round(out.framesPerSecond || 0), hardware: out.powerEfficientEncoder, codec: all.find(s => s.id === out.codecId)?.mimeType?.slice(6), held: out.qualityLimitationReason, by: out.encoderImplementation };
+  };
   call.facing = async () => { const t = call.room?.localParticipant.getTrackPublication(LK.Track.Source.Camera)?.track; if (t) { call.back = !call.back; try { await t.restartTrack({ facingMode: call.back ? 'environment' : 'user' }); } catch (e) { trouble(e, 'camera'); } changed(); } };
   call.volume = (id, v) => { call.volumes[id] = v; keep(); levels(); };
   call.set = async (key, v) => {

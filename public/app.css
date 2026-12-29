@@ -167,3 +167,6 @@ dialog > div { padding: 4px 22px 22px; display: grid; gap: 16px } dialog h3 { fo
   #tiles.focus .tile:not(.big) { flex: 0 1 calc(33.33% - 7px); height: 80px }
   .msg { padding-inline: 14px; gap: 0 11px } #tiles { padding: 10px }
 }
+
+.btn.share { display: grid; justify-content: start; gap: 3px; height: auto; padding: 13px 16px; text-align: left; justify-items: start; white-space: normal } .btn.share span { font-weight: 450; font-size: 14px; opacity: .85 }
+.tile .rate { position: absolute; left: 10px; top: 10px; padding: 4px 9px; border-radius: 9px; background: rgb(0 0 0 / .62); color: #fff; font-size: 12.5px; font-weight: 550 } #tiles.focus .tile:not(.big) .rate { display: none }
