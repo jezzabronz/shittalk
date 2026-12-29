@@ -23,9 +23,20 @@ const noises = new WeakMap();
 function noise(ctx) { let b = noises.get(ctx); if (!b) { b = ctx.createBuffer(1, RATE, RATE); const d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; noises.set(ctx, b); } return b; }
 const cutoff = (s, f) => Math.min(20_000, 60 * 2 ** (s.tone * 8) * (f / 262) ** .4);
 
+const fadeIn = s => .004 + s.attack ** 2 * 2;
+/** Why a note can't really be heard with these settings: 'high', 'dull' or 'slow'. Null when it can. "gate" is how long an arpeggio holds each note, in seconds. */
+export function silent(s, n, gate) {
+  if (n > 120) return 'high'; const kind = SOUNDS[s.k]; if (kind.drums) return null;
+  const f = 440 * 2 ** ((n - 69) / 12), cut = Math.min(20_000, cutoff(s, f) * 2 ** (kind.open * .7)), most = Math.max(...kind.osc.map(x => x.level));
+  const through = Math.max(...kind.osc.map(x => { const r = f * x.ratio / cut; return x.level / most / Math.hypot(1 - r * r, r / 1.19); })), risen = gate ? Math.min(1, gate / fadeIn(s)) : 1;
+  return Math.min(1, through) * risen >= .08 ? null : risen < through ? 'slow' : 'dull';
+}
+/** Whether a sound keeps going for as long as it is held. */
+export const lasts = k => !SOUNDS[k].drums && SOUNDS[k].sustain > 0;
+
 function voice(ctx, out, s, n, v, t) {
   const kind = SOUNDS[s.k]; if (kind.drums) return drum(ctx, out, s, n, v * kind.level, t);
-  const f = 440 * 2 ** ((n - 69) / 12), top = v * kind.level, A = .004 + s.attack ** 2 * 2, D = kind.decay, S = kind.sustain, R = .02 + s.release ** 2 * 3;
+  const f = 440 * 2 ** ((n - 69) / 12), top = v * kind.level, A = fadeIn(s), D = kind.decay, S = kind.sustain, R = .02 + s.release ** 2 * 3;
   const env = ctx.createGain(), low = ctx.createBiquadFilter(), all = []; low.Q.value = 1.5; low.connect(env).connect(out);
   low.frequency.setValueAtTime(Math.min(20_000, cutoff(s, f) * 2 ** kind.open), t); low.frequency.setTargetAtTime(cutoff(s, f), t + A, Math.max(.06, D * .6));
   env.gain.setValueAtTime(0, t); env.gain.linearRampToValueAtTime(top, t + A); env.gain.setTargetAtTime(top * S, t + A, D);
@@ -146,6 +157,8 @@ export function makeSynth({ say, loops, prefs, call, lit }) {
     const big = me.s && (me.s.k !== s.k || me.s.arp !== s.arp || me.s.rate !== s.rate); if (ctx && big && s.arp) me.first = grid(s, desk.fromCtx(ctx.currentTime) + 8);
     tune(me, s, loops.now()); if (!me.held.size) return; clearTimeout(later); if (big) tell(true, [], 0); else later = setTimeout(() => tell(true, [], 0), 90);
   };
+  /** How long an arpeggio holds each note, in seconds. Nothing when it is off. */
+  synth.gate = s => s.arp ? stepOf(s) * .8 / 1000 : 0;
   synth.quiet = () => synth.off([...me.held.keys(), ...waiting]);
   synth.held = () => me.held;
 

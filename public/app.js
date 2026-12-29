@@ -1,6 +1,6 @@
 import { makeCall } from '/call.js?v={{v}}';
 import { makeLoops, barOf } from '/loops.js?v={{v}}';
-import { makeSynth, SOUNDS as VOICES, SCALES, KIT } from '/synth.js?v={{v}}';
+import { makeSynth, SOUNDS as VOICES, SCALES, KIT, silent, lasts } from '/synth.js?v={{v}}';
 
 // ---------- Small helpers ----------
 const $ = s => document.querySelector(s);
@@ -483,7 +483,7 @@ function drawDeck() {
   band();
   const box = $('#deck'), show = !!S.deck && call.state !== 'off' && call.state !== 'joining' && call.channel === S.here; if (box.hidden === show) box.hidden = !show;
   if (!show || S.deck !== 'synth') quietKeys(); if (!show) return box.replaceChildren(); if (dragging) return;
-  if (S.deck === 'synth' && box.contains(keys?.el)) return drawTake();   // redrawing would let go of notes being held
+  if (S.deck === 'synth' && box.contains(keys?.el)) { greyKeys(); return drawTake(); }   // redrawing would let go of notes being held
   const tab = (k, t) => h('button', { 'aria-pressed': String(S.deck === k), 'data-k': k, onclick: () => { S.deck = k; drawStage(); } }, t), mine = { sounds: 'honks', loops: 'loops', synth: 'synthLevel' }[S.deck], focus = document.activeElement?.dataset?.k, top = box.querySelector('.deckbody')?.scrollTop;
   fill(box, h('header', null, h('div.seg', null, tab('sounds', 'Sounds'), tab('loops', 'Loops'), tab('synth', 'Synth')), h('span.space'),
     h('label.mini', { title: 'Volume, for you' }, icon('volume-2'), h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.prefs[mine] ?? (mine === 'honks' ? .6 : .7), 'aria-label': 'Volume, for you', oninput: e => { call.set(mine, +e.target.value); loops.level(); synth.level(); } })), tap('x', 'Close', () => { S.deck = null; drawStage(); })),
@@ -581,17 +581,18 @@ const NOTES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B�
 const KNOBS = [['tone', 'Brightness'], ['attack', 'Fade in'], ['release', 'Fade out'], ['echo', 'Echo'], ['space', 'Space']];
 let keys, taking, midi;   // the pads on screen, the recording being made, and the MIDI keyboard
 const keySet = () => ({ k: 0, key: 0, scale: 'Minor pentatonic', arp: 0, rate: 8, bars: 2, snap: 16, tunes: {}, octs: {}, ...call.prefs.synth });
-const setKeys = o => { call.set('synth', { ...keySet(), ...o }); synth.set(soundNow()); };
+const setKeys = o => { call.set('synth', { ...keySet(), ...o }); synth.set(soundNow()); greyKeys(); };
+const holding = () => { const s = keySet(); return !!s.hold && (lasts(s.k) || s.arp > 0); };   // a drum or a pluck ends by itself, so only an arpeggio can hold it
 const soundNow = () => { const s = keySet(); return { k: s.k, arp: s.arp, rate: s.rate, ...VOICES[s.k].set, ...s.tunes[s.k] }; };
 // What is held down, by finger, key or MIDI note. With Hold on, notes stay until the next ones are played.
 const down = new Map(), kept = new Set(), pedal = new Set(); let pedalDown = false;
 function press(id, notes, v = .8) {
-  if (keySet().hold && !down.size && kept.size) { synth.off([...kept]); kept.clear(); }
+  if (holding() && !down.size && kept.size) { synth.off([...kept]); kept.clear(); }
   down.set(id, notes); const again = notes.filter(n => synth.held().has(n) && (pedal.has(n) || VOICES[keySet().k].drums)); if (again.length) synth.off(again); notes.forEach(n => pedal.delete(n)); synth.on(notes, v);
 }
 function release(id) {
   const notes = down.get(id); if (!notes) return; down.delete(id); const still = new Set([...down.values()].flat()), gone = notes.filter(n => !still.has(n));
-  if (keySet().hold) gone.forEach(n => kept.add(n)); else if (pedalDown) gone.forEach(n => pedal.add(n)); else synth.off(gone);
+  if (holding()) gone.forEach(n => kept.add(n)); else if (pedalDown) gone.forEach(n => pedal.add(n)); else synth.off(gone);
 }
 function quietKeys() { if (!down.size && !kept.size && !pedal.size) return; down.clear(); kept.clear(); pedal.clear(); synth.quiet(); }
 function lightKeys() {
@@ -599,25 +600,40 @@ function lightKeys() {
   for (const b of keys.pads) { const ns = b.notes, who = others.find(o => o.notes.has(ns[0])); b.classList.toggle('on', mine.has(ns[0]) && (ns.length === 1 || ns.every(n => mine.has(n)))); b.classList.toggle('theirs', !!who); if (who) b.style.setProperty('--hue', user(who.user).hue); }
   keys.who.textContent = others.map(o => `${user(o.user).name}: ${o.sound}`).join(', ');
 }
+/** Greys out whatever can't make a sound with the settings as they are, and says why. */
+const taken = code => call.prefs.ptt && code === call.prefs.pttCode || Object.values(hotkeys).some(k => k?.code === code);   // keys that already do something else
+function greyKeys() {
+  if (!keys) return; const s = soundNow(), gate = synth.gate(s), why = new Set(), set = keySet();
+  for (const b of keys.pads) {
+    const faults = b.notes.map(n => silent(s, n, gate)), fault = faults.includes('high') ? 'high' : faults.every(Boolean) ? faults[0] : null; b.disabled = !!fault; if (fault) why.add(fault);
+    const t = taken(b.code); b.classList.toggle('taken', !!t); b.title = fault ? { high: 'Too high', dull: 'Needs more brightness', slow: 'Needs a shorter fade in' }[fault] : t ? 'This key already does something else, so click the pad instead' : '';
+  }
+  const tips = { slow: 'The fade in is longer than the arpeggio\'s notes. Shorten it, or slow the arpeggio down.', dull: 'Greyed notes are too muffled to hear. Turn Brightness up.', high: 'Greyed notes are too high. Go down an octave.' };
+  keys.why.textContent = Object.keys(tips).filter(k => why.has(k)).map(k => tips[k]).join(' '); keys.why.hidden = !why.size;
+  const drums = !!VOICES[set.k].drums, oct = set.octs[set.k] ?? VOICES[set.k].oct, off = (e, no, reason) => { if (!e) return; const box = e.closest('label') || e; e.disabled = no; box.classList.toggle('greyed', no); if (no) { box.was ??= box.title; box.title = reason; } else if (box.was !== undefined) { box.title = box.was; delete box.was; } };
+  const one = q => keys.el.querySelector(q); for (const l of ['Key', 'Scale']) off(one(`select[aria-label="${l}"]`), drums, 'Drums have no notes to choose'); off(one('select[aria-label=Speed]'), !set.arp, 'Choose an arpeggio first');
+  off(one('[data-do=chords]'), drums, 'Drums have no chords'); off(one('[data-do=hold]'), !lasts(set.k) && !set.arp, 'This sound ends by itself. Hold works with it once an arpeggio is on.'); off(one('[data-knob=attack]'), drums, 'Drums have no fade in');
+  off(one('.octave [aria-label=Lower]'), drums || oct <= 0, 'As low as it goes'); off(one('.octave [aria-label=Higher]'), drums || oct >= 6, 'As high as it goes'); one('.octave').classList.toggle('greyed', drums);
+}
 function synthView() {
   synth.set(soundNow()); synth.wake().catch(() => {}); if (document.activeElement?.closest('#composer') && !touch) document.activeElement.blur();
-  const grid = h('div.keys'), knobs = h('div.knobs'), desk = h('div.desk'), take = h('div.desk.take'), who = h('span.hint.who'); keys = { el: h('div.synth', null, desk, grid, knobs, take), pads: [], who, take };
+  const grid = h('div.keys'), knobs = h('div.knobs'), desk = h('div.desk'), take = h('div.desk.take'), who = h('span.hint.who'), why = h('p.hint.why', { hidden: true, role: 'status' }); keys = { el: h('div.synth', null, desk, grid, why, knobs, take), pads: [], who, why, take };
   const pickOne = (label, list, value, set) => h('label', null, h('span', null, label), h('select', { 'aria-label': label, onchange: e => { set(e.target.value); e.target.blur(); } }, list.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t))));
-  const again = o => { quietKeys(); setKeys(o); draw(); }, toggle = (k, t, note) => h('button.btn', { type: 'button', title: note, 'aria-pressed': String(!!keySet()[k]), onclick: e => { if (k === 'hold') { quietKeys(); setKeys({ hold: !keySet().hold }); e.currentTarget.setAttribute('aria-pressed', String(keySet().hold)); } else again({ [k]: !keySet()[k] }); } }, t);
+  const again = o => { quietKeys(); setKeys(o); draw(); }, toggle = (k, t, note) => h('button.btn', { type: 'button', title: note, 'data-do': k, 'aria-pressed': String(!!keySet()[k]), onclick: e => { if (k === 'hold') { quietKeys(); setKeys({ hold: !keySet().hold }); e.currentTarget.setAttribute('aria-pressed', String(keySet().hold)); } else again({ [k]: !keySet()[k] }); } }, t);
   function draw() {
     const s = keySet(), sound = VOICES[s.k], oct = s.octs[s.k] ?? sound.oct, scale = SCALES[s.scale] || SCALES.Minor, now = soundNow();
     fill(desk, pickOne('Sound', VOICES.map((v, i) => [i, v.name]), s.k, v => again({ k: +v })),
-      !sound.drums && [pickOne('Key', NOTES.map((n, i) => [i, n]), s.key, v => again({ key: +v })), pickOne('Scale', Object.keys(SCALES).map(n => [n, n]), s.scale, v => again({ scale: v })),
+      [pickOne('Key', NOTES.map((n, i) => [i, n]), s.key, v => again({ key: +v })), pickOne('Scale', Object.keys(SCALES).map(n => [n, n]), s.scale, v => again({ scale: v })),
         h('span.octave', null, tap('minus', 'Lower', () => again({ octs: { ...s.octs, [s.k]: Math.max(0, oct - 1) } })), h('span', null, `Octave ${oct}`), tap('plus', 'Higher', () => again({ octs: { ...s.octs, [s.k]: Math.min(6, oct + 1) } })))],
-      pickOne('Arpeggio', [[0, 'Off'], [1, 'Up'], [2, 'Down'], [3, 'Up and down']], s.arp, v => { setKeys({ arp: +v }); draw(); }), s.arp > 0 && pickOne('Speed', [[4, 'Beats'], [8, 'Half beats'], [16, 'Quarter beats']], s.rate, v => setKeys({ rate: +v })),
-      !sound.drums && toggle('chords', 'Chords', 'One pad plays three notes'), toggle('hold', 'Hold', 'Notes keep sounding until you play the next ones'), navigator.requestMIDIAccess && h('button.btn', { type: 'button', 'aria-pressed': String(!!midi), title: 'Play with a MIDI keyboard', onclick: useMidi }, 'MIDI'), who);
+      pickOne('Arpeggio', [[0, 'Off'], [1, 'Up'], [2, 'Down'], [3, 'Up and down']], s.arp, v => setKeys({ arp: +v })), pickOne('Speed', [[4, 'Beats'], [8, 'Half beats'], [16, 'Quarter beats']], s.rate, v => setKeys({ rate: +v })),
+      toggle('chords', 'Chords', 'One pad plays three notes'), toggle('hold', 'Hold', 'Notes keep sounding until you play the next ones'), navigator.requestMIDIAccess && h('button.btn', { type: 'button', 'aria-pressed': String(!!midi), title: 'Play with a MIDI keyboard', onclick: useMidi }, 'MIDI'), who);
     const wide = sound.drums ? 4 : 8, row = scale.length < 8 ? scale.length : 8, base = 12 * (oct + 1) + s.key, note = d => base + 12 * Math.floor(d / scale.length) + scale[d % scale.length];
     keys.pads = (sound.drums ? ROWS.slice(1, 3) : ROWS).flatMap((codes, r, all) => codes.slice(0, wide).map((code, c) => {
-      const d = (all.length - 1 - r) * row + c, notes = (sound.drums ? [KIT[r * 4 + c][0]] : !s.chords ? [note(d)] : s.scale === 'Every note' ? [note(d), note(d) + 4, note(d) + 7] : [note(d), note(d + 2), note(d + 4)]).filter(n => n < 121);
-      const b = h('button.key', { type: 'button', tabIndex: -1, disabled: !notes.length, class: !sound.drums && d % scale.length === 0 ? 'root' : '' }, h('b', null, sound.drums ? KIT[r * 4 + c][1] : notes.length ? NOTES[notes[0] % 12] : ''), !touch && h('small', null, code === 'Comma' ? ',' : code.slice(-1))); b.notes = notes; b.code = code; return b;
+      const d = (all.length - 1 - r) * row + c, notes = (sound.drums ? [KIT[r * 4 + c][0]] : !s.chords ? [note(d)] : s.scale === 'Every note' ? [note(d), note(d) + 4, note(d) + 7] : [note(d), note(d + 2), note(d + 4)]);
+      const b = h('button.key', { type: 'button', tabIndex: -1, class: !sound.drums && d % scale.length === 0 ? 'root' : '' }, h('b', null, sound.drums ? KIT[r * 4 + c][1] : NOTES[notes[0] % 12]), !touch && h('small', null, code === 'Comma' ? ',' : code.slice(-1))); b.notes = notes; b.code = code; return b;
     }));
     grid.classList.toggle('kit', !!sound.drums); fill(grid, keys.pads);
-    fill(knobs, KNOBS.filter(([k]) => !sound.drums || k !== 'attack').map(([k, t]) => h('label', null, t, h('input', { type: 'range', min: 0, max: 1, step: .01, value: now[k], oninput: e => { const q = keySet(); setKeys({ tunes: { ...q.tunes, [q.k]: { ...q.tunes[q.k], [k]: +e.target.value } } }); } })))); lightKeys();
+    fill(knobs, KNOBS.map(([k, t]) => h('label', null, t, h('input', { type: 'range', 'data-knob': k, min: 0, max: 1, step: .01, value: now[k], oninput: e => { const q = keySet(); setKeys({ tunes: { ...q.tunes, [q.k]: { ...q.tunes[q.k], [k]: +e.target.value } } }); } })))); greyKeys(); lightKeys();
   }
   grid.onpointerdown = e => { const b = e.target.closest('.key'); if (!b || b.disabled || e.button > 0) return; e.preventDefault(); if (e.target.hasPointerCapture?.(e.pointerId)) e.target.releasePointerCapture(e.pointerId); if (document.activeElement?.closest('#composer')) document.activeElement.blur(); fingers.set(e.pointerId, b); press('f' + e.pointerId, b.notes); };
   grid.oncontextmenu = e => e.preventDefault(); draw(); return keys.el;
@@ -627,7 +643,7 @@ addEventListener('pointermove', e => { const was = fingers.get(e.pointerId); if 
 for (const t of ['pointerup', 'pointercancel']) addEventListener(t, e => { if (fingers.delete(e.pointerId)) release('f' + e.pointerId); });
 addEventListener('keydown', e => {
   if (e.ctrlKey || e.altKey || e.metaKey || S.deck !== 'synth' || !keys?.el.isConnected || document.querySelector('dialog[open]') || e.target.closest?.('textarea, select, input:not([type=range]):not([type=checkbox])')) return;
-  if (call.prefs.ptt && e.code === call.prefs.pttCode || Object.values(hotkeys).some(k => k?.code === e.code)) return;   // those keys already do something
+  if (taken(e.code)) return;
   const b = keys.pads.find(x => x.code === e.code); if (!b || b.disabled) return; e.preventDefault(); if (!e.repeat) press(e.code, b.notes);
 });
 addEventListener('keyup', e => release(e.code));
