@@ -426,12 +426,22 @@ function shareSheet() {
     ['best', 'Smooth and sharper', 'A strong PC and fast internet. 1440p, up to 60 frames a second.'],
   ].map(([k, name, text]) => h('button.btn', { class: 'share' + (k === last ? ' zing' : ''), onclick: () => { d.close(); call.share(k); } }, h('b', null, name), h('span', null, text))), h('p.hint', null, 'Next, your browser asks what to show. Nothing is shared until you choose.')]);
 }
+let sharing;   // the latest numbers for your own share
+const brief = s => [`${s.height}p`, `${s.fps} fps`, s.mbps != null && `${s.mbps.toFixed(1)} Mbps`, s.hardware === true ? 'graphics card' : s.hardware === false && 'processor'].filter(Boolean).join(', ');
+// The browser says "bandwidth" whenever it sends below the target, even while it is only speeding up. Lost packets are the real sign.
+const verdict = s => s.held === 'cpu' ? 'This device is struggling to keep up. Try a lower setting.' : s.lost > .03 ? `The connection is losing ${(s.lost * 100).toFixed(0)}% of what is sent, so the quality is held back.` : s.held === 'bandwidth' ? 'No real loss on the connection. The browser is sending below the target, which is normal for the first half minute.' : 'Running at full quality.';
+function shareDetails() {
+  const facts = s => [['Picture', `${s.width} by ${s.height}, ${s.fps} frames a second`], ['Sending', `${s.mbps?.toFixed(1) ?? '?'} Mbps, target ${s.wanted.rate / 1e6}`], ['Browser thinks it can send', s.room ? `${s.room.toFixed(1)} Mbps` : 'It doesn\'t say'], ['Lost on the way', s.lost == null ? 'It doesn\'t say' : `${(s.lost * 100).toFixed(1)}%`], ['Delay', s.delay == null ? 'It doesn\'t say' : `${Math.round(s.delay * 1000)} ms`], ['Route', `${s.home == null ? 'Unknown' : s.home ? 'Home network' : 'Over the internet'}, ${(s.protocol || '?').toUpperCase()}`],
+    ['Encoded by', `${s.hardware === true ? 'Graphics card' : s.hardware === false ? 'Processor' : 'It doesn\'t say'}${s.by ? ` (${s.by})` : ''}`], ['Format', [s.codec, s.flavour].filter(Boolean).join(' ')], ['Graphics card can make', s.can.join(', ') || 'Nothing, according to this browser']];
+  const d = sheet('Your screen share', () => { const s = sharing; return s ? [h('p', null, verdict(s)), h('dl.facts', null, facts(s).map(([k, v]) => [h('dt', null, k), h('dd', null, v)]).flat()), !s.can.length && s.hardware === false && h('p.hint', null, 'In Chrome or Edge, turn on "Use graphics acceleration when available" under Settings, System, then restart the browser.'), h('button.btn', { onclick: async () => { await navigator.clipboard.writeText([...facts(s).map(f => f.join(': ')), 'Browser: ' + navigator.userAgent].join('\n')); toast('Copied'); } }, 'Copy these')] : [h('p', null, 'You are not sharing.')]; });
+  const again = setInterval(() => d.open && !d.contains(getSelection()?.anchorNode) && !d.querySelector('button.btn:active') && d.redraw(), 2000); d.done = () => clearInterval(again);
+}
 setInterval(async () => {
-  if (!call.screen) return;
-  const own = [...tiles.entries()].find(([k]) => k === 'screen' + S.me?.id)?.[1], s = own && await call.shareStats().catch(() => null); if (!s) return;
-  let line = own.querySelector('.rate'); if (!line) own.append(line = h('span.rate'));
-  line.textContent = `${s.height}p, ${s.fps} fps` + (s.hardware === true ? ', graphics card' : s.hardware === false ? ', processor' : '') + ({ cpu: '. This PC is struggling', bandwidth: '. Your internet is the limit' }[s.held] || '');
-  line.title = [s.codec, s.by].filter(Boolean).join(', ');
+  if (!call.screen) { sharing = null; return; }
+  const s = await call.shareStats().catch(() => null), own = [...tiles.entries()].find(([k]) => k === 'screen' + S.me?.id)?.[1]; if (!s || !own) return;
+  sharing = s;
+  let line = own.querySelector('.rate'); if (!line) own.append(line = h('button.rate', { type: 'button', title: 'More about your share', onclick: e => { e.stopPropagation(); shareDetails(); } }));
+  line.textContent = brief(s) + (s.held === 'cpu' ? '. Struggling' : s.lost > .03 ? '. Poor connection' : '');
 }, 2000);
 
 // ---------- Settings ----------

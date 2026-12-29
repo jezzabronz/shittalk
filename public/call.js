@@ -1,6 +1,27 @@
 // Voice, video and screen sharing, through the LiveKit media server.
 import { RnnoiseWorkletNode, loadRnnoise } from './noise.js?v={{v}}';
 
+// The call library tells the browser how fast to start sending, but for H.264 it writes that on a flavour the server
+// turns down. The browser then starts very slowly and shrinks the picture. Copy the hint to every H.264 flavour.
+{
+  const P = window.RTCPeerConnection?.prototype, hints = new WeakMap(), HIGHEST = 8000;
+  const add = (sdp, rate) => {
+    const h264 = new Set([...sdp.matchAll(/^a=rtpmap:(\d+) H264\//gmi)].map(m => m[1]));
+    return sdp.replace(/^a=fmtp:(\d+) ([^\r\n]*)/gm, (all, id, rest) => h264.has(id) ? `a=fmtp:${id} ${rest.replace(/;?x-google-start-bitrate=\d+/, '')};x-google-start-bitrate=${rate}` : all);
+  };
+  for (const name of P ? ['setLocalDescription', 'setRemoteDescription'] : []) {
+    const real = P[name];
+    P[name] = function (d, ...more) {
+      if (d?.sdp && name === 'setLocalDescription' && d.type === 'offer') {
+        const found = /H264[\s\S]*x-google-start-bitrate=(\d+)/i.exec(d.sdp);
+        if (found) hints.set(this, Math.min(+found[1], HIGHEST)); else hints.delete(this);
+      }
+      const rate = hints.get(this);
+      return rate && d?.sdp ? real.call(this, { type: d.type, sdp: add(d.sdp, rate) }, ...more).catch(() => real.call(this, d, ...more)) : real.call(this, d, ...more);
+    };
+  }
+}
+
 /** Takes background noise out of the microphone, on this device, before anything is sent. */
 function quieter() {
   let ctx, node;
@@ -133,13 +154,16 @@ export function makeCall({ api, changed, toast, live }) {
     smooth: { width: 1920, height: 1080, fps: 60, rate: 10_000_000, hint: 'motion' },
     best: { width: 2560, height: 1440, fps: 60, rate: 18_000_000, hint: 'motion' },
   };
-  /** The video format this device's graphics hardware can make, if any. Everyone can play H.264 and VP8. */
+  // Which video formats this device's graphics hardware can make, according to the browser.
+  const hardware = new Set(), line = c => c.mimeType.toLowerCase() + ';' + (c.sdpFmtpLine || '');
   async function format(k) {
-    const has = type => RTCRtpSender.getCapabilities?.('video')?.codecs.some(c => c.mimeType.toLowerCase() === type);
-    for (const [name, contentType] of [['h264', 'video/h264;level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e034'], ['h264', 'video/h264;level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f']]) {
-      try { if (has('video/' + name) && (await navigator.mediaCapabilities.encodingInfo({ type: 'webrtc', video: { contentType, width: k.width, height: k.height, bitrate: k.rate, framerate: k.fps } })).powerEfficient) return name; } catch { /* this browser can't say */ }
-    }
-    return k.hint === 'motion' && has('video/h264') ? 'h264' : 'vp8';
+    const all = (RTCRtpSender.getCapabilities?.('video')?.codecs || []).filter(c => /\/(h264|vp8|vp9|av1)$/i.test(c.mimeType));
+    await Promise.all(all.map(async c => { try {
+      const { powerEfficient } = await navigator.mediaCapabilities.encodingInfo({ type: 'webrtc', video: { contentType: c.mimeType + (c.sdpFmtpLine ? ';' + c.sdpFmtpLine : ''), width: k.width, height: k.height, bitrate: k.rate, framerate: k.fps } });
+      if (powerEfficient) hardware.add(line(c));
+    } catch { /* this browser can't say */ } }));
+    const h264 = all.filter(c => /h264/i.test(c.mimeType));
+    return h264.length && (k.hint === 'motion' || h264.some(c => /42e0/.test(c.sdpFmtpLine) && hardware.has(line(c)))) ? 'h264' : 'vp8';
   }
   let formats = {};
   call.lookUpFormats = async () => { for (const [n, k] of Object.entries(call.shareKinds)) formats[n] ||= await format(k); };
@@ -164,10 +188,20 @@ export function makeCall({ api, changed, toast, live }) {
     sync();
   };
   /** How your own screen share is really going out. */
+  let before;
   call.shareStats = async () => {
     const t = call.room?.localParticipant.getTrackPublication(LK.Track.Source.ScreenShare)?.track; if (!t?.sender) return null;
-    const all = [...(await t.sender.getStats()).values()], out = all.filter(s => s.type === 'outbound-rtp' && s.kind === 'video' && s.frameHeight).sort((a, b) => b.frameHeight - a.frameHeight)[0];
-    return out && { height: out.frameHeight, fps: Math.round(out.framesPerSecond || 0), hardware: out.powerEfficientEncoder, codec: all.find(s => s.id === out.codecId)?.mimeType?.slice(6), held: out.qualityLimitationReason, by: out.encoderImplementation };
+    const all = [...(await t.sender.getStats()).values()], find = id => all.find(s => s.id === id), out = all.filter(s => s.type === 'outbound-rtp' && s.kind === 'video' && s.frameHeight).sort((a, b) => b.frameHeight - a.frameHeight)[0];
+    if (!out) return null;
+    const back = all.find(s => s.type === 'remote-inbound-rtp' && s.ssrc === out.ssrc), way = find(find(out.transportId)?.selectedCandidatePairId), near = find(way?.localCandidateId), far = find(way?.remoteCandidateId), codec = find(out.codecId);
+    const was = before?.id === out.id ? before : null; before = out;
+    return {
+      width: out.frameWidth, height: out.frameHeight, fps: Math.round(out.framesPerSecond || 0), wanted: call.shareKinds[prefs.share] || call.shareKinds.text,
+      mbps: was && out.timestamp > was.timestamp ? (out.bytesSent - was.bytesSent) * 8 / (out.timestamp - was.timestamp) / 1000 : null,
+      hardware: out.powerEfficientEncoder, by: out.encoderImplementation, codec: codec?.mimeType?.slice(6), flavour: codec?.sdpFmtpLine?.match(/profile-level-id=(\w+)/)?.[1], held: out.qualityLimitationReason,
+      lost: back?.fractionLost, delay: back?.roundTripTime ?? way?.currentRoundTripTime, room: way?.availableOutgoingBitrate / 1e6 || null, protocol: near?.relayProtocol || near?.protocol, home: far?.address ? /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(far.address) : null,
+      can: [...new Set([...hardware].map(x => (x.slice(6, x.indexOf(';')) + ' ' + (x.match(/profile-level-id=(\w+)/)?.[1] || '')).trim().toUpperCase()))],
+    };
   };
   call.facing = async () => { const t = call.room?.localParticipant.getTrackPublication(LK.Track.Source.Camera)?.track; if (t) { call.back = !call.back; try { await t.restartTrack({ facingMode: call.back ? 'environment' : 'user' }); } catch (e) { trouble(e, 'camera'); } changed(); } };
   call.volume = (id, v) => { call.volumes[id] = v; keep(); levels(); };
