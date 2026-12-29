@@ -54,7 +54,7 @@ export function makeCall({ api, changed, toast, live }) {
     call.camera = !!me?.isCameraEnabled; call.screen = !!me?.isScreenShareEnabled;
     call.report(); changed();
   }
-  const micSetup = () => { const plain = prefs.noise === 'off'; return { deviceId: prefs.mic || undefined, echoCancellation: true, noiseSuppression: !plain, autoGainControl: !plain }; };
+  const micSetup = () => { const plain = prefs.noise === 'off'; return { deviceId: prefs.mic || undefined, echoCancellation: true, voiceIsolation: false, noiseSuppression: !plain, autoGainControl: !plain && prefs.boost !== false }; };
   // One change at a time, so a quick tap of push to talk can't end with the microphone left on.
   let queue = Promise.resolve();
   const setMic = on => queue = queue.catch(() => {}).then(async () => {
@@ -85,7 +85,7 @@ export function makeCall({ api, changed, toast, live }) {
     });
     const E = LK.RoomEvent;
     room.on(E.TrackSubscribed, (track, _, p) => { if (track.kind === 'audio') { const el = track.attach(); el.dataset.who = p.identity; ears.append(el); levels(); } changed(); })
-      .on(E.TrackUnsubscribed, track => { track.detach().forEach(el => el.remove()); changed(); })
+      .on(E.TrackUnsubscribed, track => { track.detach().forEach(el => el.remove()); ears.querySelectorAll('audio').forEach(el => el.srcObject || el.remove()); changed(); })
       .on(E.ParticipantConnected, () => { call.blip(520, 780); changed(); }).on(E.ParticipantDisconnected, () => { call.blip(600, 400); changed(); })
       .on(E.ActiveSpeakersChanged, () => changed('talking')).on(E.TrackMuted, () => changed()).on(E.TrackUnmuted, () => changed())
       .on(E.LocalTrackPublished, sync).on(E.LocalTrackUnpublished, sync)
@@ -135,7 +135,7 @@ export function makeCall({ api, changed, toast, live }) {
     try {
       const kind = { mic: 'audioinput', camera: 'videoinput', speaker: 'audiooutput' }[key];
       if (kind) await call.room.switchActiveDevice(kind, v || 'default');
-      if (key === 'noise') await (queue = queue.catch(() => {}).then(async () => {
+      if (key === 'noise' || key === 'boost') await (queue = queue.catch(() => {}).then(async () => {
         const track = call.room?.localParticipant.getTrackPublication(LK.Track.Source.Microphone)?.track; if (!track) return;
         await track.stopProcessor(); await track.restartTrack(micSetup()); if (strong()) await track.setProcessor(quieter());
       }));
