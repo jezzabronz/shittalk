@@ -3,6 +3,7 @@
 Chat, voice, video and screen sharing for you and your friends, on your own server. It runs in the browser and can be installed like an app on phones and computers. People join with an invite link.
 
 - Text channels and private messages, with files, reactions, replies and every emoji
+- A synth to play together in a call, on screen, with computer keys or a MIDI keyboard, and to record into loops
 - A chat beside every call, and a search through everything ever said
 - GIFs and stickers, with a free key from KLIPY (Settings, This place)
 - Voice and video calls, meant for up to about 10 people

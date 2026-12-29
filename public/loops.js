@@ -5,7 +5,7 @@ const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.platform
 export const barOf = bpm => 60_000 * BEATS / bpm;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-export function makeLoops({ say, changed, prefs, call }) {
+export function makeLoops({ say, changed, prefs, call, moved }) {
   let ctx, master, timer, state = null, preview = null;
   const tracks = new Map(), files = new Map();
   const loops = { get state() { return state; }, get on() { return !!state; } };
@@ -81,7 +81,7 @@ export function makeLoops({ say, changed, prefs, call }) {
 
   loops.take = async m => {
     if (m.channel !== call.channel) return;
-    const fresh = !state; state = m; if (fresh) loops.ask();
+    const fresh = !state, shifted = fresh || state.bpm !== m.bpm || state.start !== m.start; state = m; if (fresh) loops.ask();
     await wake(); if (!state) return;
     const now = loops.now(), ids = new Set(state.pads.map(p => p.id));
     for (const [id, t] of tracks) if (id !== 'preview' && !ids.has(id)) { cut(t, now); tracks.delete(id); }
@@ -91,7 +91,7 @@ export function makeLoops({ say, changed, prefs, call }) {
       if (t.same !== same) { t.same = same; const when = Math.max(now, p.at); cut(t, when); t.next = p.live ? when : 0; }
       sound(p);
     }
-    tick(); changed();
+    tick(); if (shifted) moved(); changed();
   };
   loops.hit = m => {
     const p = state?.pads.find(x => x.id === m.id), b = p && sound(p); if (!b || !ctx) return;
@@ -133,6 +133,15 @@ export function makeLoops({ say, changed, prefs, call }) {
     return () => { over = true; clearInterval(timer); src?.disconnect(); stream?.getTracks().forEach(t => t.stop()); };
   };
   let module;
+  /** Chooses when a recording starts, and clicks four beats up to it (and through it, with "ticks"). */
+  function countIn(bars, ticks, clicks, onBeat) {
+    const bar = barOf(state?.bpm || 96), long = bars * bar; let start = loops.now() + 500 + bar;
+    if (loops.busy()) start = state.start + Math.ceil((loops.now() + 300 + bar - state.start) / long) * long;   // so that bar one is bar one for everyone
+    else if (onBeat && state) start = state.start + Math.ceil((start - state.start) / (bar / BEATS)) * bar / BEATS;   // arpeggios already follow this beat
+    for (let i = -BEATS; i < (ticks ? bars * BEATS : 0); i++) clicks.push(click(start + i * bar / BEATS, i % BEATS === 0)); return start;
+  }
+  loops.count = (bars, ticks) => { const clicks = [], start = countIn(bars, ticks, clicks, true), bpm = state?.bpm || 96; return { start, bpm, beat: barOf(bpm) / BEATS, long: bars * barOf(bpm), cancel() { for (const o of clicks) try { o.stop(); } catch { /* already over */ } } }; };
+  loops.desk = { wake, toCtx: t => toCtx(t), fromCtx: s => fromCtx(s), get ctx() { return ctx; } };   // the synth plays on the same clocks
   const click = (when, high) => { const o = ctx.createOscillator(), g = ctx.createGain(), s = Math.max(ctx.currentTime, toCtx(when)); o.frequency.value = high ? 1500 : 1000; g.gain.setValueAtTime(.35, s); g.gain.exponentialRampToValueAtTime(.001, s + .05); o.connect(g).connect(ctx.destination); o.start(s); o.stop(s + .06); return o; };
   /** Records bars on the beat after a count-in, or (bars 0) anything up to ten seconds until stopped. Returns { ready, stop, cancel }. */
   loops.record = ({ bars, ticks, tell, source }) => {
@@ -155,9 +164,7 @@ export function makeLoops({ say, changed, prefs, call }) {
           if (await Promise.race([done, wait(10_000), over.then(() => 'quit')]) === 'quit') return null;
           await wait(120); return trim(gather(parts, from, ctx.currentTime), bpm);
         }
-        let start = loops.now() + 500 + bar;
-        if (loops.busy()) { const long = bars * bar, soon = loops.now() + 300 + bar; start = state.start + Math.ceil((soon - state.start) / long) * long; }   // so that bar one is bar one for everyone
-        for (let i = -BEATS; i < (ticks ? bars * BEATS : 0); i++) clicks.push(click(start + i * bar / BEATS, i % BEATS === 0));
+        const start = countIn(bars, ticks, clicks);
         tell({ step: 'count', start, beat: bar / BEATS, from: start, long: bars * bar });
         const from = toCtx(start) + late, long = bars * bar / 1000, spare = .3;
         const left = () => (from + long + spare + .1 - ctx.currentTime) * 1000;

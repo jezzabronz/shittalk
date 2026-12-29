@@ -104,6 +104,13 @@ test('the newest Windows app is offered', async () => {
   const hub = http.createServer((q, r) => { asked++; r.end(JSON.stringify([file('0.9.0'), file('0.10.0'), file('0.2.0'), file('0.11.0', { draft: true }), file('0.12.0', { assets: [] }), { ...file('9.0.0'), tag_name: 'v9.0.0' }, evil])); }); await new Promise(ok => hub.listen(18119, '127.0.0.1', ok));
   try { const all = await Promise.all([ann, bob, owner].map(p => p.get('/api/windows-app'))); for (const w of all) assert.equal(w.version, '0.10.0'); assert.match(all[0].url, /0\.10\.0\.exe$/); await ann.get('/api/windows-app'); assert.equal(asked, 1); assert.equal((await nobody.get('/api/windows-app')).status, 401); } finally { hub.close(); }
 });
+test('synth notes reach only the others in the call, tidied up', async () => {
+  for (const p of [ann, bob, owner]) { if (!p.ws || p.ws.readyState !== 1) await p.live(); p.say({ t: 'voice', channel: p === owner ? null : voice }); } await rest(); for (const p of [ann, bob, owner]) p.got.length = 0;
+  ann.say({ t: 'note', on: true, n: [60, 60, 200, -1, 'x', 64.5, 67], v: 9, at: 5, first: 'soon', s: { k: 99, arp: 7, rate: 3, tone: 'high', echo: .25, evil: '<b>' } });
+  const m = await bob.wait(x => x.t === 'note'); assert.deepEqual(m.n, [60, 67]); assert.equal(m.v, 1); assert.equal(m.user, ids.Ann); assert.ok(m.at > 1e12 && m.first > 1e12); assert.deepEqual(m.s, { k: 0, arp: 0, rate: 8, tone: 0, attack: 0, release: 0, echo: .25, space: 0 });
+  owner.say({ t: 'note', on: true, n: [50], v: 1 }); ann.say({ t: 'note', on: true, n: 'all' }); await rest(); assert.equal(bob.got.filter(x => x.t === 'note').length, 1); assert.equal(owner.got.filter(x => x.t === 'note').length, 0); assert.equal(ann.got.filter(x => x.t === 'note').length, 0);
+  for (let i = 0; i < 500; i++) ann.say({ t: 'note', on: true, n: [60], v: 1 }); ann.say({ t: 'note', on: false, n: [60] }); await rest(300); assert.ok(bob.got.filter(x => x.t === 'note' && x.on).length <= 401); assert.ok(bob.got.some(x => x.t === 'note' && !x.on), 'letting go still gets through');
+});
 test('every emoji can be used to react', async () => {
   const all = JSON.parse(fs.readFileSync(new URL('../public/emoji.json', import.meta.url))).flatMap(e => [e[0], ...(e[3] || [])]); assert.ok(all.length > 3000, String(all.length));
   const ok = e => e.length <= 16 && /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e.replace('ℹ', ''));   // the same rule as the server

@@ -78,7 +78,7 @@ const cleanName = v => {
 const password = v => typeof v === 'string' && v.length >= 10 && v.length <= 200 ? v : no(400, 'Use a password of at least 10 characters');
 const emoji = v => { const e = str(v, 16, 'The emoji'); return /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e.replace('ℹ', '')) ? e : no(400, 'That is not an emoji'); };
 
-const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), mixes = limiter(60, 5_000), searches = limiter(40, 10_000), uploads = limiter(40, 10 * 60_000);
+const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), mixes = limiter(60, 5_000), searches = limiter(40, 10_000), notes = limiter(400, 5_000), noteEnds = limiter(800, 5_000), uploads = limiter(40, 10 * 60_000);
 
 function address(req) {
   const from = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
@@ -726,6 +726,10 @@ function heard(c, m) {
     if (!s) return;
     if (honks.hit('u' + c.user.id)) return send(c, { t: 'error', text: "That's enough. Wait a few seconds." });
     tell({ t: 'honk', sound: s.id, user: c.user.id }, x => x.voice?.channel === c.voice.channel);
+  } else if (m.t === 'note') {   // the synth: notes go to the others in the call, whose apps play them
+    const here = c.voice?.channel, now = beatClock(), part = (v, d = 0) => Math.round(Math.max(0, Math.min(1, +v || d)) * 1000) / 1000, s = m.s || {}; if (!here || !Array.isArray(m.n) || (m.on ? notes : noteEnds).hit('u' + c.user.id)) return;
+    tell({ t: 'note', user: c.user.id, on: !!m.on, n: [...new Set(m.n.slice(0, 128))].filter(n => Number.isInteger(n) && n >= 0 && n < 128).slice(0, 24), v: part(m.v), at: Math.abs(m.at - now) < 3000 ? +m.at : now, first: Math.abs(m.first - now) < DAY ? +m.first : now,
+      s: { k: Number.isInteger(s.k) && s.k >= 0 && s.k < 9 ? s.k : 0, arp: [1, 2, 3].includes(s.arp) ? s.arp : 0, rate: [4, 8, 16].includes(s.rate) ? s.rate : 8, tone: part(s.tone), attack: part(s.attack), release: part(s.release), echo: part(s.echo), space: part(s.space) } }, x => x !== c && inCall(here)(x));
   } else if (['pad', 'volume', 'tempo', 'quiet'].includes(m.t)) {   // working the loop pads
     const here = c.voice?.channel; if (!here) return;
     if (mixes.hit('u' + c.user.id)) return send(c, loopView(here));   // puts their screen right again

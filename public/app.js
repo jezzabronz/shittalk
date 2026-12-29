@@ -1,5 +1,6 @@
 import { makeCall } from '/call.js?v={{v}}';
 import { makeLoops, barOf } from '/loops.js?v={{v}}';
+import { makeSynth, SOUNDS as VOICES, SCALES, KIT } from '/synth.js?v={{v}}';
 
 // ---------- Small helpers ----------
 const $ = s => document.querySelector(s);
@@ -70,8 +71,9 @@ const S = { users: new Map(), online: new Set(), channels: [], unread: {}, voice
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 const desktop = window.desktop;   // only there in the Windows app
-const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { if (call.state === 'off' && loops.on) loops.stop(); loops.level(); drawTop(); drawStage(); drawMe(); tellDesktop(); } } });
-const loops = makeLoops({ say, prefs: call.prefs, call, changed: () => drawDeck() });
+const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { if (call.state === 'off' && loops.on) { quietKeys(); synth.stop(); loops.stop(); } loops.level(); synth.level(); drawTop(); drawStage(); drawMe(); tellDesktop(); } } });
+const loops = makeLoops({ say, prefs: call.prefs, call, changed: () => drawDeck(), moved: () => synth.retime() });
+const synth = makeSynth({ say, loops, prefs: call.prefs, call, lit: () => lightKeys() });
 let told; const tellDesktop = () => { if (!desktop) return; const now = { on: call.state === 'on', muted: call.muted, deaf: call.deaf }; if (JSON.stringify(now) !== told) { told = JSON.stringify(now); desktop.state(now); } };
 const user = id => S.users.get(id) || { id, name: 'Someone', hue: 0, role: 'member' };
 const chan = id => S.channels.find(c => c.id === id);
@@ -124,7 +126,7 @@ const heard = {
   channels(m) { S.channels = m.channels; if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
   voice(m) { S.voices = m.voices; drawLists(); drawStage(); },
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
-  loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, clock(m) { loops.clock(m); },
+  loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, note(m) { synth.note(m); }, clock(m) { loops.clock(m); },
   place(m) { S.place = m.name; drawLists(); }, gifs(m) { S.gifKey = m.key; },
   honk(m) { const s = S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(s.file); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
   ring(m) { if (call.channel === m.channel) return; desktop?.popup({ title: `${user(m.user).name} is calling`, text: 'Click to open the chat and answer.', channel: m.channel }); const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; call.blip(660, 880, 660, 880); },
@@ -458,7 +460,7 @@ function drawStage() {
   fill(bar, pill && h('p.hold', { class: open && !call.hushed ? 'live' : '' }, icon(pill[1]), pill[0]), call.silent && h('button.btn.zing', { onclick: () => { call.unblock(); } }, 'Turn on sound'), h('div.dock', null, ...[
     b(call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', () => call.mute(), 'main' + (call.muted ? ' off' : ''), call.muted), b(call.deaf ? 'headphone-off' : 'headphones', call.deaf ? 'Hear again' : 'Stop hearing', () => call.deafen(), call.deaf ? 'off' : '', call.deaf), gap(),
     b(call.camera ? 'video' : 'video-off', call.camera ? 'Turn camera off' : 'Turn camera on', () => call.video(), call.camera ? 'on' : '', call.camera), touch && call.camera && b('camera', 'Switch camera', () => call.facing()), call.canShare && b(call.screen ? 'monitor-off' : 'monitor-up', call.screen ? 'Stop sharing' : 'Share your screen', () => call.screen ? call.share() : shareSheet(), call.screen ? 'on' : '', call.screen), gap(),
-    deck('sounds', 'megaphone', 'Soundboard'), deck('loops', 'repeat', 'Loops'), gap(), b('phone-off', 'Leave', () => call.leave(), 'leave')].filter(Boolean)));
+    deck('sounds', 'megaphone', 'Soundboard'), deck('loops', 'repeat', 'Loops'), deck('synth', 'piano', 'Synth'), gap(), b('phone-off', 'Leave', () => call.leave(), 'leave')].filter(Boolean)));
   drawDeck();
   if (call.state === 'reconnecting') bar.prepend(h('span.hint', { style: { 'align-self': 'center' } }, 'Reconnecting'));
   talking();
@@ -478,12 +480,15 @@ let dragging = false;
 $('#deck').addEventListener('pointerdown', e => { if (e.target.type === 'range') dragging = true; });
 for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { if (dragging) { dragging = false; setTimeout(drawDeck, 150); } });
 function drawDeck() {
+  band();
   const box = $('#deck'), show = !!S.deck && call.state !== 'off' && call.state !== 'joining' && call.channel === S.here; if (box.hidden === show) box.hidden = !show;
-  if (!show) return box.replaceChildren(); if (dragging) return;
-  const tab = (k, t) => h('button', { 'aria-pressed': String(S.deck === k), 'data-k': k, onclick: () => { S.deck = k; drawStage(); } }, t), mine = S.deck === 'sounds' ? 'honks' : 'loops', focus = document.activeElement?.dataset?.k, top = box.querySelector('.deckbody')?.scrollTop;
-  fill(box, h('header', null, h('div.seg', null, tab('sounds', 'Sounds'), tab('loops', 'Loops')), h('span.space'),
-    h('label.mini', { title: 'Volume, for you' }, icon('volume-2'), h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.prefs[mine] ?? (mine === 'honks' ? .6 : .7), 'aria-label': 'Volume, for you', oninput: e => { call.set(mine, +e.target.value); loops.level(); } })), tap('x', 'Close', () => { S.deck = null; drawStage(); })),
-    h('div.deckbody', null, S.deck === 'sounds' ? soundsView() : loopsView()));
+  if (!show || S.deck !== 'synth') quietKeys(); if (!show) return box.replaceChildren(); if (dragging) return;
+  if (S.deck === 'synth' && box.contains(keys?.el)) return drawTake();   // redrawing would let go of notes being held
+  const tab = (k, t) => h('button', { 'aria-pressed': String(S.deck === k), 'data-k': k, onclick: () => { S.deck = k; drawStage(); } }, t), mine = { sounds: 'honks', loops: 'loops', synth: 'synthLevel' }[S.deck], focus = document.activeElement?.dataset?.k, top = box.querySelector('.deckbody')?.scrollTop;
+  fill(box, h('header', null, h('div.seg', null, tab('sounds', 'Sounds'), tab('loops', 'Loops'), tab('synth', 'Synth')), h('span.space'),
+    h('label.mini', { title: 'Volume, for you' }, icon('volume-2'), h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.prefs[mine] ?? (mine === 'honks' ? .6 : .7), 'aria-label': 'Volume, for you', oninput: e => { call.set(mine, +e.target.value); loops.level(); synth.level(); } })), tap('x', 'Close', () => { S.deck = null; drawStage(); })),
+    h('div.deckbody', null, S.deck === 'sounds' ? soundsView() : S.deck === 'loops' ? loopsView() : synthView()));
+  if (S.deck === 'synth') { drawTake(); lightKeys(); }
   box.querySelector('.deckbody').scrollTop = top || 0; if (focus) box.querySelector(`[data-k="${focus}"]`)?.focus({ preventScroll: true });
   if (S.deck === 'loops') { box.querySelectorAll('canvas').forEach(c => { const p = loops.state?.pads.find(x => x.id === +c.dataset.pad); if (p) wave(c, loops.sound(p)); }); animate(); }
 }
@@ -529,8 +534,8 @@ function animate() {
     requestAnimationFrame(step);
   }; requestAnimationFrame(step);
 }
-function recordPad(slot) {
-  let bars = call.prefs.loopBars ?? 2, step = 'ready', job, info, take, made, frame, name = '';
+function recordPad(slot, given) {
+  let bars = given?.take.bars ?? call.prefs.loopBars ?? 2, step = given ? 'done' : 'ready', job, info, take = given?.take, made, frame, name = given?.name || '';
   // Each source has its own delay, so each remembers its own timing.
   let source = call.prefs.loopSource || '', inputs = [], unwatch, clipped = 0; const timing = () => call.prefs.loopTimings?.[source] ?? (source ? 0 : call.prefs.loopNudge || 0); let nudge = timing();
   const level = h('meter', { min: 0, max: 1, high: .97, value: 0, 'aria-label': 'Level' }), says = h('span.hint', null, '');
@@ -540,13 +545,15 @@ function recordPad(slot) {
   const look = async () => { inputs = (await navigator.mediaDevices.enumerateDevices()).filter(x => x.kind === 'audioinput' && x.deviceId); if (d.open && step === 'ready') d.redraw(); };
   const sources = () => { const list = inputs.filter(x => !['default', 'communications'].includes(x.deviceId)), same = inputs.find(x => x.deviceId === (call.prefs.mic || 'default'))?.label.replace(/^Default - /, '');
     return h('label', null, 'Record from', h('select', { name: 'source', onchange: e => { source = e.target.value; call.set('loopSource', source); nudge = timing(); watch(); } }, h('option', { value: '' }, same ? `My call microphone: ${same}` : 'My call microphone'), list.map((x, i) => h('option', { value: x.deviceId, selected: x.deviceId === source }, x.label || `Input ${i + 1}`)), source && !list.some(x => x.deviceId === source) && h('option', { value: source, selected: true }, 'Not plugged in')), h('div.level', null, level, says)); };
-  const hear = () => { made = loops.finish(take, nudge); loops.preview(made); };
+  const hear = () => { made = loops.finish(take, take.synth ? 0 : nudge); loops.preview(made); };
+  if (given) hear();
   const d = sheet('New pad', () => {
     if (step === 'busy') return [h('div.counting', { class: info?.step === 'rec' ? 'rec' : '' }, h('strong', null, info ? '' : 'Get ready'), h('div.bar', null, h('i'))), h('div.line', null, info?.step === 'rec' && !bars && h('button.btn.zing', { onclick: () => job.stop() }, icon('square'), 'Done'), h('button.btn', { onclick: () => job.cancel() }, 'Cancel'))];
     if (step === 'done') return [h('canvas.wave', { width: 860, height: 172 }), made.quiet && h('p.bad', null, 'That is very quiet. Is the right source chosen, and turned up?'), h('p.hint', null, bars || take.borrowed ? 'Only you can hear this, over whatever is playing. Everyone else hears it once you add it.' : 'Only you can hear this until you add it.'),
-      take.bars > 0 && !take.borrowed && h('label', null, 'Timing', h('input', { type: 'range', min: -200, max: 200, step: 5, value: nudge, onchange: e => { nudge = +e.target.value; call.set('loopTimings', { ...call.prefs.loopTimings, [source]: nudge }); hear(); d.redraw(); } }), h('span.hint', null, nudge ? `Moved ${Math.abs(nudge)} ms ${nudge > 0 ? 'earlier' : 'later'}. Remembered for this source.` : 'If it sounds late, slide right. If early, slide left.')),
+      given && h('label', null, 'Tidy up the timing', h('select', { onchange: e => attempt(async () => { take = await given.redo(+e.target.value); hear(); d.redraw(); }) }, [[0, 'As I played it'], [8, 'To the nearest half beat'], [16, 'To the nearest quarter beat']].map(([v, t]) => h('option', { value: v, selected: v === keySet().snap }, t)))),
+      take.bars > 0 && !take.borrowed && !take.synth && h('label', null, 'Timing', h('input', { type: 'range', min: -200, max: 200, step: 5, value: nudge, onchange: e => { nudge = +e.target.value; call.set('loopTimings', { ...call.prefs.loopTimings, [source]: nudge }); hear(); d.redraw(); } }), h('span.hint', null, nudge ? `Moved ${Math.abs(nudge)} ms ${nudge > 0 ? 'earlier' : 'later'}. Remembered for this source.` : 'If it sounds late, slide right. If early, slide left.')),
       h('form', { style: { display: 'grid', gap: '16px' }, onsubmit: e => { e.preventDefault(); const f = e.target, b = f.querySelector('.zing'); name = f.name.value; b.disabled = true; attempt(async () => { const up = await upload(loops.wav(made.buffer), name + '.wav').done; await api('POST', `/channels/${call.channel}/pads`, { file: up.id, name, bars: made.bars, bpm: made.bpm, slot }); d.close(); }).then(() => { b.disabled = false; }); } }, h('label', null, 'Name', h('input', { name: 'name', required: true, maxLength: 24, value: name, placeholder: 'Beatbox', oninput: e => { name = e.target.value; } })),
-        h('div.line', null, h('button.btn.zing', null, 'Add it'), !take.bars && h('button.btn', { type: 'button', onclick: hear }, icon('play'), 'Play'), h('button.btn', { type: 'button', onclick: () => { loops.preview(null); step = 'ready'; d.redraw(); watch(); } }, 'Again')))];
+        h('div.line', null, h('button.btn.zing', null, 'Add it'), !take.bars && h('button.btn', { type: 'button', onclick: hear }, icon('play'), 'Play'), h('button.btn', { type: 'button', onclick: () => { if (given) return d.close(); loops.preview(null); step = 'ready'; d.redraw(); watch(); } }, 'Again')))];
     return [sources(), h('div.lengths', null, [[0, 'Snippet', 'plays once'], [1, '1 bar', 'loops'], [2, '2 bars', 'loops'], [4, '4 bars', 'loops']].map(([n, t, s]) => h('button', { 'aria-pressed': String(bars === n), onclick: () => { bars = n; call.set('loopBars', n); d.redraw(); } }, t, h('small', null, s)))),
       h('p.hint', null, bars ? `You get a count of four, then ${(bars * barOf(loops.state?.bpm || 96) / 1000).toFixed(1)} seconds to make a noise. With a microphone, wear headphones, or it records the loops too.` : 'Up to ten seconds, no count. Silence at both ends is trimmed off.'),
       bars > 0 && h('label.tick', null, h('input', { type: 'checkbox', checked: !!call.prefs.loopTicks, onchange: e => call.set('loopTicks', e.target.checked) }), 'Keep clicking while I record'), h('button.btn.zing', { onclick: go }, icon('circle'), 'Record'),
@@ -564,8 +571,99 @@ function recordPad(slot) {
     try { take = await job.ready; if (!d.open) return; if (take) { hear(); step = 'done'; } else step = 'ready'; } catch (e) { console.error(e); step = 'ready'; toast(trouble(e)); }
     job = null; if (d.open) { d.redraw(); if (step === 'ready') watch(); } drawStage();
   }
-  navigator.mediaDevices.addEventListener('devicechange', look); look(); watch();
+  if (given) d.redraw(); else { navigator.mediaDevices.addEventListener('devicechange', look); look(); watch(); }
   d.done = () => { navigator.mediaDevices.removeEventListener('devicechange', look); rest(); job?.cancel(); cancelAnimationFrame(frame); loops.preview(null); };
+}
+
+// ---------- The synth ----------
+const band = () => synth.people(new Set(call.channel ? S.voices.filter(v => v.channel === call.channel && v.user !== S.me?.id).map(v => v.user) : []));
+const NOTES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'], ROWS = ['Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8', 'KeyQ KeyW KeyE KeyR KeyT KeyY KeyU KeyI', 'KeyA KeyS KeyD KeyF KeyG KeyH KeyJ KeyK', 'KeyZ KeyX KeyC KeyV KeyB KeyN KeyM Comma'].map(r => r.split(' '));
+const KNOBS = [['tone', 'Brightness'], ['attack', 'Fade in'], ['release', 'Fade out'], ['echo', 'Echo'], ['space', 'Space']];
+let keys, taking, midi;   // the pads on screen, the recording being made, and the MIDI keyboard
+const keySet = () => ({ k: 0, key: 0, scale: 'Minor pentatonic', arp: 0, rate: 8, bars: 2, snap: 16, tunes: {}, octs: {}, ...call.prefs.synth });
+const setKeys = o => { call.set('synth', { ...keySet(), ...o }); synth.set(soundNow()); };
+const soundNow = () => { const s = keySet(); return { k: s.k, arp: s.arp, rate: s.rate, ...VOICES[s.k].set, ...s.tunes[s.k] }; };
+// What is held down, by finger, key or MIDI note. With Hold on, notes stay until the next ones are played.
+const down = new Map(), kept = new Set(), pedal = new Set(); let pedalDown = false;
+function press(id, notes, v = .8) {
+  if (keySet().hold && !down.size && kept.size) { synth.off([...kept]); kept.clear(); }
+  down.set(id, notes); const again = notes.filter(n => synth.held().has(n) && (pedal.has(n) || VOICES[keySet().k].drums)); if (again.length) synth.off(again); notes.forEach(n => pedal.delete(n)); synth.on(notes, v);
+}
+function release(id) {
+  const notes = down.get(id); if (!notes) return; down.delete(id); const still = new Set([...down.values()].flat()), gone = notes.filter(n => !still.has(n));
+  if (keySet().hold) gone.forEach(n => kept.add(n)); else if (pedalDown) gone.forEach(n => pedal.add(n)); else synth.off(gone);
+}
+function quietKeys() { if (!down.size && !kept.size && !pedal.size) return; down.clear(); kept.clear(); pedal.clear(); synth.quiet(); }
+function lightKeys() {
+  if (!keys?.el.isConnected) return; const mine = synth.held(), others = synth.playing();
+  for (const b of keys.pads) { const ns = b.notes, who = others.find(o => o.notes.has(ns[0])); b.classList.toggle('on', mine.has(ns[0]) && (ns.length === 1 || ns.every(n => mine.has(n)))); b.classList.toggle('theirs', !!who); if (who) b.style.setProperty('--hue', user(who.user).hue); }
+  keys.who.textContent = others.map(o => `${user(o.user).name}: ${o.sound}`).join(', ');
+}
+function synthView() {
+  synth.set(soundNow()); synth.wake().catch(() => {}); if (document.activeElement?.closest('#composer') && !touch) document.activeElement.blur();
+  const grid = h('div.keys'), knobs = h('div.knobs'), desk = h('div.desk'), take = h('div.desk.take'), who = h('span.hint.who'); keys = { el: h('div.synth', null, desk, grid, knobs, take), pads: [], who, take };
+  const pickOne = (label, list, value, set) => h('label', null, h('span', null, label), h('select', { 'aria-label': label, onchange: e => { set(e.target.value); e.target.blur(); } }, list.map(([v, t]) => h('option', { value: v, selected: String(v) === String(value) }, t))));
+  const again = o => { quietKeys(); setKeys(o); draw(); }, toggle = (k, t, note) => h('button.btn', { type: 'button', title: note, 'aria-pressed': String(!!keySet()[k]), onclick: e => { if (k === 'hold') { quietKeys(); setKeys({ hold: !keySet().hold }); e.currentTarget.setAttribute('aria-pressed', String(keySet().hold)); } else again({ [k]: !keySet()[k] }); } }, t);
+  function draw() {
+    const s = keySet(), sound = VOICES[s.k], oct = s.octs[s.k] ?? sound.oct, scale = SCALES[s.scale] || SCALES.Minor, now = soundNow();
+    fill(desk, pickOne('Sound', VOICES.map((v, i) => [i, v.name]), s.k, v => again({ k: +v })),
+      !sound.drums && [pickOne('Key', NOTES.map((n, i) => [i, n]), s.key, v => again({ key: +v })), pickOne('Scale', Object.keys(SCALES).map(n => [n, n]), s.scale, v => again({ scale: v })),
+        h('span.octave', null, tap('minus', 'Lower', () => again({ octs: { ...s.octs, [s.k]: Math.max(0, oct - 1) } })), h('span', null, `Octave ${oct}`), tap('plus', 'Higher', () => again({ octs: { ...s.octs, [s.k]: Math.min(6, oct + 1) } })))],
+      pickOne('Arpeggio', [[0, 'Off'], [1, 'Up'], [2, 'Down'], [3, 'Up and down']], s.arp, v => { setKeys({ arp: +v }); draw(); }), s.arp > 0 && pickOne('Speed', [[4, 'Beats'], [8, 'Half beats'], [16, 'Quarter beats']], s.rate, v => setKeys({ rate: +v })),
+      !sound.drums && toggle('chords', 'Chords', 'One pad plays three notes'), toggle('hold', 'Hold', 'Notes keep sounding until you play the next ones'), navigator.requestMIDIAccess && h('button.btn', { type: 'button', 'aria-pressed': String(!!midi), title: 'Play with a MIDI keyboard', onclick: useMidi }, 'MIDI'), who);
+    const wide = sound.drums ? 4 : 8, row = scale.length < 8 ? scale.length : 8, base = 12 * (oct + 1) + s.key, note = d => base + 12 * Math.floor(d / scale.length) + scale[d % scale.length];
+    keys.pads = (sound.drums ? ROWS.slice(1, 3) : ROWS).flatMap((codes, r, all) => codes.slice(0, wide).map((code, c) => {
+      const d = (all.length - 1 - r) * row + c, notes = (sound.drums ? [KIT[r * 4 + c][0]] : !s.chords ? [note(d)] : s.scale === 'Every note' ? [note(d), note(d) + 4, note(d) + 7] : [note(d), note(d + 2), note(d + 4)]).filter(n => n < 121);
+      const b = h('button.key', { type: 'button', tabIndex: -1, disabled: !notes.length, class: !sound.drums && d % scale.length === 0 ? 'root' : '' }, h('b', null, sound.drums ? KIT[r * 4 + c][1] : notes.length ? NOTES[notes[0] % 12] : ''), !touch && h('small', null, code === 'Comma' ? ',' : code.slice(-1))); b.notes = notes; b.code = code; return b;
+    }));
+    grid.classList.toggle('kit', !!sound.drums); fill(grid, keys.pads);
+    fill(knobs, KNOBS.filter(([k]) => !sound.drums || k !== 'attack').map(([k, t]) => h('label', null, t, h('input', { type: 'range', min: 0, max: 1, step: .01, value: now[k], oninput: e => { const q = keySet(); setKeys({ tunes: { ...q.tunes, [q.k]: { ...q.tunes[q.k], [k]: +e.target.value } } }); } })))); lightKeys();
+  }
+  grid.onpointerdown = e => { const b = e.target.closest('.key'); if (!b || b.disabled || e.button > 0) return; e.preventDefault(); if (e.target.hasPointerCapture?.(e.pointerId)) e.target.releasePointerCapture(e.pointerId); if (document.activeElement?.closest('#composer')) document.activeElement.blur(); fingers.set(e.pointerId, b); press('f' + e.pointerId, b.notes); };
+  grid.oncontextmenu = e => e.preventDefault(); draw(); return keys.el;
+}
+const fingers = new Map();
+addEventListener('pointermove', e => { const was = fingers.get(e.pointerId); if (!was) return; const b = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.key'); if (!b || b === was || b.disabled || !keys?.pads.includes(b)) return; fingers.set(e.pointerId, b); release('f' + e.pointerId); press('f' + e.pointerId, b.notes); });
+for (const t of ['pointerup', 'pointercancel']) addEventListener(t, e => { if (fingers.delete(e.pointerId)) release('f' + e.pointerId); });
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.altKey || e.metaKey || S.deck !== 'synth' || !keys?.el.isConnected || document.querySelector('dialog[open]') || e.target.closest?.('textarea, select, input:not([type=range]):not([type=checkbox])')) return;
+  if (call.prefs.ptt && e.code === call.prefs.pttCode || Object.values(hotkeys).some(k => k?.code === e.code)) return;   // those keys already do something
+  const b = keys.pads.find(x => x.code === e.code); if (!b || b.disabled) return; e.preventDefault(); if (!e.repeat) press(e.code, b.notes);
+});
+addEventListener('keyup', e => release(e.code));
+addEventListener('blur', () => { for (const id of [...down.keys()]) if (!id.startsWith('m')) release(id); fingers.clear(); });
+async function useMidi() {
+  if (midi) { for (const i of midi.inputs.values()) i.onmidimessage = null; midi.onstatechange = null; midi = null; for (const id of [...down.keys()]) if (id.startsWith('m')) release(id); }
+  else {
+    try { midi = await navigator.requestMIDIAccess(); } catch { return toast('Your browser is blocking MIDI. Allow it in the address bar, then try again.'); }
+    const listen = () => { for (const i of midi?.inputs.values() || []) i.onmidimessage = heardMidi; }; midi.onstatechange = listen; listen(); const names = [...midi.inputs.values()].map(i => i.name); toast(names.length ? `Listening to ${names.join(', ')}` : 'No MIDI keyboard found yet. Plug one in.');
+  }
+  for (const b of keys?.el.querySelectorAll('.btn') || []) if (b.textContent === 'MIDI') b.setAttribute('aria-pressed', String(!!midi));
+}
+function heardMidi({ data: [what, n, v] }) {
+  if (call.state !== 'on') return; const kind = what & 0xf0; if (!synth.held().size) synth.set(soundNow());
+  if (kind === 0x90 && v) press('m' + n, [n], .25 + v / 127 * .75); else if (kind === 0x80 || kind === 0x90) release('m' + n);
+  else if (kind === 0xb0 && n === 64) { pedalDown = v >= 64; if (!pedalDown) { synth.off([...pedal].filter(x => ![...down.values()].flat().includes(x))); pedal.clear(); } }
+}
+/** The recording row: how long, start, and what is happening. */
+function drawTake() {
+  if (!keys?.el.isConnected) return; const s = keySet(), box = keys.take, state = taking ? 'on' : [s.bars, !!call.prefs.loopTicks, loops.state?.bpm].join(); if (box.state === state && !taking) return; box.state = state;
+  if (taking) { if (!box.querySelector('.counting')) fill(box, h('div.counting', null, h('strong', null, 'Get ready'), h('div.bar', null, h('i'))), h('button.btn', { type: 'button', onclick: () => taking?.quit() }, 'Cancel')); return; }
+  fill(box, h('button.btn.zing', { type: 'button', onclick: takeLoop }, icon('circle'), 'Record a loop'), h('div.seg', null, [1, 2, 4].map(n => h('button', { type: 'button', 'aria-pressed': String(s.bars === n), onclick: () => { call.set('synth', { ...keySet(), bars: n }); drawTake(); } }, n === 1 ? '1 bar' : `${n} bars`))),
+    h('label.tick', null, h('input', { type: 'checkbox', checked: !!call.prefs.loopTicks, onchange: e => call.set('loopTicks', e.target.checked) }), 'Keep clicking'), h('span.hint', null, `${loops.state?.bpm || 96} beats a minute`));
+}
+async function takeLoop() {
+  const free = () => [0, 1, 2, 3, 4, 5, 6, 7].find(n => !loops.state?.pads.some(p => p.slot === n)); if (free() === undefined) return toast('All the loop pads are full. Delete one first.');
+  const { bars } = keySet(); await synth.wake(); const job = loops.count(bars, !!call.prefs.loopTicks), begun = loops.state?.start, where = call.channel; let off = false; taking = { quit: () => { off = true; } }; drawTake();
+  while (!off && loops.now() < job.start + job.long + 60) {
+    await new Promise(r => setTimeout(r, 30)); if (S.deck !== 'synth' || call.channel !== where || !keys.el.isConnected) off = true; else if (loops.state?.bpm !== job.bpm || loops.state?.start !== begun && loops.busy()) { off = true; toast('The beat changed, so the recording was stopped'); }
+    const now = loops.now(), left = Math.ceil((job.start - now) / job.beat), big = keys.take.querySelector('strong'), text = left > 4 ? 'Get ready' : left > 0 ? String(5 - left) : 'Recording'; if (big && big.textContent !== text) big.textContent = text;
+    keys.take.classList.toggle('rec', left <= 0); const bar = keys.take.querySelector('.bar i'); if (bar) bar.style.transform = `scaleX(${Math.max(0, Math.min(1, (now - job.start) / job.long))})`;
+  }
+  job.cancel(); taking = null; keys.take.classList.remove('rec'); drawTake(); if (off) return;
+  const events = synth.played(job.start, job.long); quietKeys(); if (!events.length) return toast('Nothing was played, so there is no loop');
+  const redo = snap => { call.set('synth', { ...keySet(), snap }); return synth.render(events, bars, job.bpm, snap); };
+  await attempt(async () => { const take = await redo(keySet().snap), slot = free(); if (slot === undefined) return toast('All the loop pads are full. Delete one first.'); recordPad(slot, { take, redo, name: VOICES[keySet().k].name }); });
 }
 function newSound() {
   const d = sheet('Add a sound', () => h('form', { style: { display: 'grid', gap: '16px' }, onsubmit: e => { e.preventDefault(); const f = e.target, file = f.file.files[0]; if (file.size > S.maxSound) return toast(`Sounds can be ${Math.round(S.maxSound / 1048576)} MB at most`); attempt(async () => { const up = await upload(file, file.name).done; await api('POST', '/sounds', { name: f.name.value, emoji: f.emoji.value, file: up.id }); d.close(); }); } },
