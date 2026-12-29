@@ -2,6 +2,8 @@
 // Times are in server milliseconds ("wall") unless they say "ctx" (the audio clock, in seconds).
 import { barOf } from '/loops.js?v={{v}}';
 const RATE = 48_000, TAIL = 4, MOST = 32;
+// Keeps many notes at once from distorting harshly. A compressor would do it too, but holds every note back by 6 ms.
+const LIFT = 1.08, SOFT = Float32Array.from({ length: 4097 }, (_, i) => { const x = (i - 2048) / 2048, a = Math.abs(x); return Math.sign(x) * (a < .5 ? a : .5 + .45 * Math.tanh((a - .5) / .45)); });
 const o = (type, ratio, level, off = 0) => ({ type, ratio, level, off });
 // Oscillators, then: overall level, decay, sustain, how far the filter opens at the start of a note (octaves), and the settings it begins with.
 export const SOUNDS = [
@@ -91,7 +93,7 @@ export function makeSynth({ say, loops, prefs, call, lit }) {
   function fresh() { return { held: new Map(), voices: new Map(), all: new Set(), arps: [], first: 0, next: 0, lag: 0, lags: [], s: null }; }
 
   async function wake() {
-    await desk.wake(); if (ctx) return; ctx = desk.ctx; master = ctx.createGain(); const even = ctx.createDynamicsCompressor(); even.threshold.value = -14; even.ratio.value = 5; even.connect(master).connect(ctx.destination); fx = rack(ctx, even, bpm()); synth.level();
+    await desk.wake(); if (ctx) return; ctx = desk.ctx; master = ctx.createGain(); const even = ctx.createGain(), soft = ctx.createWaveShaper(); even.gain.value = LIFT; soft.curve = SOFT; even.connect(soft).connect(master).connect(ctx.destination); fx = rack(ctx, even, bpm()); synth.level();
   }
   synth.level = () => { if (master) master.gain.value = call.deaf ? 0 : prefs.synthLevel ?? .7; for (const [id, p] of players) if (p.bus) p.bus.in.gain.value = call.volumes?.[id] ?? 1; };
 

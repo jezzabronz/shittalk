@@ -66,11 +66,11 @@ export function makeCall({ api, changed, toast, live }) {
     } catch { /* no sound, no problem */ }
   };
 
-  /** The noise for a new message: a sound of your choice, five seconds of it at most, or the usual blip if it can't be played. */
-  let dinging, dingAt = 0, fading;
-  call.ding = src => {
-    if (call.deaf) return; const usual = () => call.blip(740, 990); if (!src) return usual(); if (Date.now() - dingAt < 800) return; dingAt = Date.now();   // a burst of messages is one noise
-    dinging?.pause(); clearInterval(fading); const a = dinging = new Audio(src), loud = prefs.dingLevel ?? .6; a.volume = loud; if (prefs.speaker) a.setSinkId?.(prefs.speaker).catch(() => {});
+  /** The noise for a new message, or for somebody arriving: a sound of your choice, five seconds of it at most, or the usual blip if it can't be played. */
+  let dinging, dingAt = {}, fading;
+  call.ding = (src, kind = 'ding', notes = [740, 990]) => {
+    if (call.deaf) return; const usual = () => call.blip(...notes); if (!src) return usual(); if (Date.now() - (dingAt[kind] || 0) < 800) return; dingAt[kind] = Date.now();   // a burst of messages is one noise
+    dinging?.pause(); clearInterval(fading); const a = dinging = new Audio(src), loud = prefs[kind + 'Level'] ?? .6; a.volume = loud; if (prefs.speaker) a.setSinkId?.(prefs.speaker).catch(() => {});
     a.play().then(() => { fading = setInterval(() => { if (a !== dinging || a.paused) return clearInterval(fading); if (a.currentTime > 4.5) a.volume = Math.max(0, loud * (5 - a.currentTime) * 2); if (a.currentTime >= 5) a.pause(); }, 50); }, e => { if (e.name !== 'AbortError') usual(); });
   };
   call.report = () => live({ t: 'voice', channel: call.state === 'on' ? call.channel : null, muted: call.muted || !!call.hushed || !!prefs.ptt && !call.holding, deaf: call.deaf, video: call.camera, screen: call.screen, rec: !!call.recording });
@@ -115,8 +115,8 @@ export function makeCall({ api, changed, toast, live }) {
     room.on(E.TrackSubscribed, (track, _, p) => { if (track.kind === 'audio') { const el = track.attach(); el.dataset.who = p.identity; ears.append(el); levels(); } changed(); })
       .on(E.TrackUnsubscribed, track => { track.detach().forEach(el => el.remove()); ears.querySelectorAll('audio').forEach(el => el.srcObject || el.remove()); setTimeout(changed); })
       .on(E.TrackUnpublished, () => setTimeout(changed))   // once the library has let go of it
-      .on(E.ParticipantConnected, () => { call.blip(520, 780); changed(); }).on(E.ParticipantDisconnected, () => { call.blip(600, 400); changed(); })
-      .on(E.ActiveSpeakersChanged, () => changed('talking')).on(E.TrackMuted, () => changed()).on(E.TrackUnmuted, () => changed())
+      .on(E.ParticipantConnected, () => changed()).on(E.ParticipantDisconnected, () => { call.blip(600, 400); changed(); })
+      .on(E.TrackMuted, () => changed()).on(E.TrackUnmuted, () => changed())
       .on(E.LocalTrackPublished, sync).on(E.LocalTrackUnpublished, sync)
       .on(E.Reconnecting, () => { call.state = 'reconnecting'; changed(); }).on(E.Reconnected, () => { call.state = 'on'; sync(); })
       .on(E.AudioPlaybackStatusChanged, () => { call.silent = !room.canPlaybackAudio; changed(); })
@@ -152,6 +152,24 @@ export function makeCall({ api, changed, toast, live }) {
   call.mute = async (to = !call.muted) => { call.muted = to; if (!to && call.deaf) { call.deaf = false; levels(); } call.blip(to ? 300 : 500); await mic(!to && (!prefs.ptt || !!call.holding)); };
   /** Keeps the microphone out of the call while a loop is being recorded. */
   call.hush = async on => { if (!!call.hushed === on) return; call.hushed = on; if (call.state === 'on') await mic(!on && !call.muted && (!prefs.ptt || !!call.holding)); };
+  // Who is talking. The call server says so too, but only now and then, and it lets go in every pause. So measure the sound itself.
+  const HOLD = 650, quietest = new Map(), until = new Map(), meters = new Map(); call.talking = new Map();   // id → how loud, from 0 to 1
+  const unplug = id => { meters.get(id)?.src.disconnect(); meters.delete(id); };
+  function loudness(p, own) {
+    const pub = p.getTrackPublication(LK.Track.Source.Microphone), t = !(own ? call.muted || call.hushed : pub?.isMuted) && pub?.track?.mediaStreamTrack; if (!t) return 0;
+    let m = meters.get(p.identity); if (m?.track !== t) { unplug(p.identity); ctx ||= new AudioContext(); m = { track: t, src: ctx.createMediaStreamSource(new MediaStream([t])), meter: ctx.createAnalyser(), data: new Float32Array(2048) }; m.meter.fftSize = 2048; m.src.connect(m.meter); meters.set(p.identity, m); }
+    if (ctx.state !== 'running') { ctx.resume().catch(() => {}); return p.isSpeaking ? p.audioLevel : 0; }
+    m.meter.getFloatTimeDomainData(m.data); let sum = 0; for (const v of m.data) sum += v * v; return Math.sqrt(sum / m.data.length);
+  }
+  setInterval(() => {
+    if (call.state !== 'on') { if (call.talking.size) { call.talking = new Map(); changed('talking'); } for (const id of [...meters.keys()]) unplug(id); return; }
+    const now = performance.now(), on = new Map(), room = call.room; for (const p of [room.localParticipant, ...room.remoteParticipants.values()]) {
+      const id = p.identity, l = loudness(p, p === room.localParticipant), low = Math.min(.02, l < (quietest.get(id) ?? .004) ? l : (quietest.get(id) ?? .004) * 1.004 + 1e-6); quietest.set(id, low);   // steady noise in a room isn't talking
+      if (l > Math.max(.01, low * 2.5)) until.set(id, now + HOLD); if (until.get(id) > now) on.set(id, l);
+    }
+    for (const id of [...meters.keys()]) if (id !== room.localParticipant.identity && !room.remoteParticipants.has(id)) unplug(id);
+    const moved = on.size !== call.talking.size || [...on.keys()].some(k => !call.talking.has(k)); call.talking = on; if (moved) changed('talking');
+  }, 40);
   call.micTrack = () => call.room?.localParticipant.getTrackPublication(LK.Track.Source.Microphone)?.track?.mediaStreamTrack;
   call.deafen = async () => { if (!call.deaf) call.blip(300, 200); call.deaf = !call.deaf; levels(); if (call.deaf && !call.muted) { call.muted = call.byDeaf = true; await mic(false); } else if (!call.deaf && call.byDeaf) { call.byDeaf = false; call.muted = false; await mic(!prefs.ptt); } sync(); };
   call.video = async () => { try { await call.room.localParticipant.setCameraEnabled(!call.camera); } catch (e) { trouble(e, 'camera'); } sync(); };
