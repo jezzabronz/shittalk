@@ -214,3 +214,4 @@ dialog > div { padding: 4px 22px 22px; display: grid; gap: 16px } dialog h3 { fo
 .btn.share { display: grid; justify-content: start; gap: 3px; height: auto; padding: 13px 16px; text-align: left; justify-items: start; white-space: normal } .btn.share span { font-weight: 450; font-size: 14px; opacity: .85 }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; margin: 0 } .facts dt { opacity: .7 } .facts dd { margin: 0; overflow-wrap: anywhere }
 .tile .rate { border: 0; cursor: pointer; font-family: inherit; position: absolute; left: 10px; top: 10px; padding: 4px 9px; border-radius: 9px; background: rgb(0 0 0 / .62); color: #fff; font-size: 12.5px; font-weight: 550 } #tiles.focus .tile:not(.big) .rate { display: none }
+.level { display: grid; gap: 4px; min-height: 36px; margin-top: 8px; align-content: start } .level meter { width: 100%; height: 12px }

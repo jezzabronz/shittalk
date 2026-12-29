@@ -119,19 +119,31 @@ export function makeLoops({ say, changed, prefs, call }) {
   };
 
   // ---------- Recording ----------
+  // Any input will do: a microphone, a line in, an audio interface. Untouched, because noise removal would eat a beatbox or a guitar.
+  // A chosen source is asked for exactly, so an unplugged one gives an error instead of quietly recording something else.
+  const openSource = source => navigator.mediaDevices.getUserMedia({ audio: { deviceId: source ? { exact: source } : prefs.mic || undefined, channelCount: { ideal: 2 }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  /** Shows how loud a source is, before recording. Returns a way to stop. An iPhone allows one microphone at a time, so not there. */
+  loops.watch = (source, show, failed) => {
+    let over = false, stream, src, timer; if (isIos) return () => {};
+    (async () => {
+      await wake(); stream = await openSource(source); if (over) return stream.getTracks().forEach(t => t.stop());
+      const node = ctx.createAnalyser(), data = new Float32Array(node.fftSize); src = ctx.createMediaStreamSource(stream); src.connect(node); let now = 0;
+      timer = setInterval(() => { node.getFloatTimeDomainData(data); const top = loudest(data); now = Math.max(top, now * .88); show(now, top >= .99); }, 50);
+    })().catch(e => { if (!over) failed(e); });
+    return () => { over = true; clearInterval(timer); src?.disconnect(); stream?.getTracks().forEach(t => t.stop()); };
+  };
   let module;
   const click = (when, high) => { const o = ctx.createOscillator(), g = ctx.createGain(), s = Math.max(ctx.currentTime, toCtx(when)); o.frequency.value = high ? 1500 : 1000; g.gain.setValueAtTime(.35, s); g.gain.exponentialRampToValueAtTime(.001, s + .05); o.connect(g).connect(ctx.destination); o.start(s); o.stop(s + .06); return o; };
   /** Records bars on the beat after a count-in, or (bars 0) anything up to ten seconds until stopped. Returns { ready, stop, cancel }. */
-  loops.record = ({ bars, ticks, tell }) => {
+  loops.record = ({ bars, ticks, tell, source }) => {
     let quit, finish, stream, node, src; const clicks = [], parts = [];
     const over = new Promise(r => { quit = () => r(null); }), done = new Promise(r => { finish = () => r(true); });
     const ready = (async () => {
       call.hush(true);
       try {
         await wake(); module ||= ctx.audioWorklet.addModule('/loop-worklet.js?v={{v}}').catch(e => { module = null; throw e; }); await module;
-        // Noise removal would eat a beatbox. An iPhone only allows one microphone at a time, so there the call's own is used.
-        const own = isIos && call.micTrack();
-        stream = own ? new MediaStream([own.clone()]) : await navigator.mediaDevices.getUserMedia({ audio: { deviceId: prefs.mic || undefined, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+        const own = isIos && !source && call.micTrack();   // an iPhone's one microphone is already busy with the call
+        stream = own ? new MediaStream([own.clone()]) : await openSource(source);
         stream.getTracks().forEach(t => { t.enabled = true; });
         node = new AudioWorkletNode(ctx, 'loop-recorder', { numberOfInputs: 1, numberOfOutputs: 1 }); node.port.onmessage = e => parts.push(e.data);
         src = ctx.createMediaStreamSource(stream); src.connect(node).connect(ctx.destination);   // it only outputs silence, but must be connected to run

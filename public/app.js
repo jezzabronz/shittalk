@@ -452,32 +452,42 @@ function animate() {
   }; requestAnimationFrame(step);
 }
 function recordPad(slot) {
-  let bars = call.prefs.loopBars ?? 2, step = 'ready', job, info, take, made, nudge = call.prefs.loopNudge || 0, frame, name = '';
+  let bars = call.prefs.loopBars ?? 2, step = 'ready', job, info, take, made, frame, name = '';
+  // Each source has its own delay, so each remembers its own timing.
+  let source = call.prefs.loopSource || '', inputs = [], unwatch, clipped = 0; const timing = () => call.prefs.loopTimings?.[source] ?? (source ? 0 : call.prefs.loopNudge || 0); let nudge = timing();
+  const level = h('meter', { min: 0, max: 1, high: .97, value: 0, 'aria-label': 'Level' }), says = h('span.hint', null, '');
+  const watch = () => { unwatch?.(); level.value = 0; clipped = 0; says.textContent = ''; unwatch = loops.watch(source, (v, over) => { level.value = v > 0 ? Math.max(0, 1 + Math.log10(v) / 2.5) : 0; if (over) clipped = Date.now(); says.textContent = Date.now() - clipped < 2000 ? 'Too loud. Turn it down at the source.' : v < .003 ? 'Nothing coming in yet.' : ''; }, e => { says.textContent = trouble(e); }); };
+  const rest = () => { unwatch?.(); unwatch = null; };
+  const trouble = e => e.name === 'NotAllowedError' ? 'Your browser is blocking the microphone' : ['OverconstrainedError', 'NotFoundError'].includes(e.name) ? 'That source isn\'t plugged in. Choose another.' : 'Could not record. Is something else using that source?';
+  const look = async () => { inputs = (await navigator.mediaDevices.enumerateDevices()).filter(x => x.kind === 'audioinput' && x.deviceId); if (d.open && step === 'ready') d.redraw(); };
+  const sources = () => { const list = inputs.filter(x => !['default', 'communications'].includes(x.deviceId)), same = inputs.find(x => x.deviceId === (call.prefs.mic || 'default'))?.label.replace(/^Default - /, '');
+    return h('label', null, 'Record from', h('select', { name: 'source', onchange: e => { source = e.target.value; call.set('loopSource', source); nudge = timing(); watch(); } }, h('option', { value: '' }, same ? `My call microphone: ${same}` : 'My call microphone'), list.map((x, i) => h('option', { value: x.deviceId, selected: x.deviceId === source }, x.label || `Input ${i + 1}`)), source && !list.some(x => x.deviceId === source) && h('option', { value: source, selected: true }, 'Not plugged in')), h('div.level', null, level, says)); };
   const hear = () => { made = loops.finish(take, nudge); loops.preview(made); };
   const d = sheet('New pad', () => {
     if (step === 'busy') return [h('div.counting', { class: info?.step === 'rec' ? 'rec' : '' }, h('strong', null, info ? '' : 'Get ready'), h('div.bar', null, h('i'))), h('div.line', null, info?.step === 'rec' && !bars && h('button.btn.zing', { onclick: () => job.stop() }, icon('square'), 'Done'), h('button.btn', { onclick: () => job.cancel() }, 'Cancel'))];
-    if (step === 'done') return [h('canvas.wave', { width: 860, height: 172 }), made.quiet && h('p.bad', null, 'That is very quiet. Is the right microphone chosen in Settings?'), h('p.hint', null, bars || take.borrowed ? 'Only you can hear this, over whatever is playing. Everyone else hears it once you add it.' : 'Only you can hear this until you add it.'),
-      take.bars > 0 && !take.borrowed && h('label', null, 'Timing', h('input', { type: 'range', min: -200, max: 200, step: 5, value: nudge, onchange: e => { nudge = +e.target.value; call.set('loopNudge', nudge); hear(); d.redraw(); } }), h('span.hint', null, nudge ? `Moved ${Math.abs(nudge)} ms ${nudge > 0 ? 'earlier' : 'later'}. This is remembered.` : 'If it sounds late, slide right. If early, slide left.')),
+    if (step === 'done') return [h('canvas.wave', { width: 860, height: 172 }), made.quiet && h('p.bad', null, 'That is very quiet. Is the right source chosen, and turned up?'), h('p.hint', null, bars || take.borrowed ? 'Only you can hear this, over whatever is playing. Everyone else hears it once you add it.' : 'Only you can hear this until you add it.'),
+      take.bars > 0 && !take.borrowed && h('label', null, 'Timing', h('input', { type: 'range', min: -200, max: 200, step: 5, value: nudge, onchange: e => { nudge = +e.target.value; call.set('loopTimings', { ...call.prefs.loopTimings, [source]: nudge }); hear(); d.redraw(); } }), h('span.hint', null, nudge ? `Moved ${Math.abs(nudge)} ms ${nudge > 0 ? 'earlier' : 'later'}. Remembered for this source.` : 'If it sounds late, slide right. If early, slide left.')),
       h('form', { style: { display: 'grid', gap: '16px' }, onsubmit: e => { e.preventDefault(); const f = e.target, b = f.querySelector('.zing'); name = f.name.value; b.disabled = true; attempt(async () => { const up = await upload(loops.wav(made.buffer), name + '.wav').done; await api('POST', `/channels/${call.channel}/pads`, { file: up.id, name, bars: made.bars, bpm: made.bpm, slot }); d.close(); }).then(() => { b.disabled = false; }); } }, h('label', null, 'Name', h('input', { name: 'name', required: true, maxLength: 24, value: name, placeholder: 'Beatbox', oninput: e => { name = e.target.value; } })),
-        h('div.line', null, h('button.btn.zing', null, 'Add it'), !take.bars && h('button.btn', { type: 'button', onclick: hear }, icon('play'), 'Play'), h('button.btn', { type: 'button', onclick: () => { loops.preview(null); step = 'ready'; d.redraw(); } }, 'Again')))];
-    return [h('div.lengths', null, [[0, 'Snippet', 'plays once'], [1, '1 bar', 'loops'], [2, '2 bars', 'loops'], [4, '4 bars', 'loops']].map(([n, t, s]) => h('button', { 'aria-pressed': String(bars === n), onclick: () => { bars = n; call.set('loopBars', n); d.redraw(); } }, t, h('small', null, s)))),
-      h('p.hint', null, bars ? `You get a count of four, then ${(bars * barOf(loops.state?.bpm || 96) / 1000).toFixed(1)} seconds to make a noise. Wear headphones, or your microphone records the loops too.` : 'Up to ten seconds, no count. Silence at both ends is trimmed off.'),
+        h('div.line', null, h('button.btn.zing', null, 'Add it'), !take.bars && h('button.btn', { type: 'button', onclick: hear }, icon('play'), 'Play'), h('button.btn', { type: 'button', onclick: () => { loops.preview(null); step = 'ready'; d.redraw(); watch(); } }, 'Again')))];
+    return [sources(), h('div.lengths', null, [[0, 'Snippet', 'plays once'], [1, '1 bar', 'loops'], [2, '2 bars', 'loops'], [4, '4 bars', 'loops']].map(([n, t, s]) => h('button', { 'aria-pressed': String(bars === n), onclick: () => { bars = n; call.set('loopBars', n); d.redraw(); } }, t, h('small', null, s)))),
+      h('p.hint', null, bars ? `You get a count of four, then ${(bars * barOf(loops.state?.bpm || 96) / 1000).toFixed(1)} seconds to make a noise. With a microphone, wear headphones, or it records the loops too.` : 'Up to ten seconds, no count. Silence at both ends is trimmed off.'),
       bars > 0 && h('label.tick', null, h('input', { type: 'checkbox', checked: !!call.prefs.loopTicks, onchange: e => call.set('loopTicks', e.target.checked) }), 'Keep clicking while I record'), h('button.btn.zing', { onclick: go }, icon('circle'), 'Record'),
-      S.sounds.length > 0 && h('label', null, 'Or loop something from the soundboard', h('select', { onchange: e => { const s = S.sounds.find(x => x.id === +e.target.value); if (s) attempt(async () => { take = await loops.borrow(s.file); name = s.name; hear(); step = 'done'; d.redraw(); }); } }, h('option', { value: '' }, 'Choose a sound'), S.sounds.map(s => h('option', { value: s.id }, `${s.emoji} ${s.name}`))))];
+      S.sounds.length > 0 && h('label', null, 'Or loop something from the soundboard', h('select', { onchange: e => { const s = S.sounds.find(x => x.id === +e.target.value); if (s) attempt(async () => { take = await loops.borrow(s.file); rest(); name = s.name; hear(); step = 'done'; d.redraw(); }); } }, h('option', { value: '' }, 'Choose a sound'), S.sounds.map(s => h('option', { value: s.id }, `${s.emoji} ${s.name}`))))];
   }, 'recorder');
   const redraw = d.redraw; d.redraw = () => { redraw(); const c = d.querySelector('.wave'); if (c) wave(c, made.buffer); };
   async function go() {
-    step = 'busy'; info = null; d.redraw(); let shown;
-    job = loops.record({ bars, ticks: !!call.prefs.loopTicks, tell: i => { info = i; d.redraw(); const paint = () => {
+    rest(); step = 'busy'; info = null; d.redraw(); let shown;
+    job = loops.record({ source, bars, ticks: !!call.prefs.loopTicks, tell: i => { info = i; d.redraw(); const paint = () => {
       const now = loops.now(), big = d.querySelector('.counting strong'), fillBar = d.querySelector('.counting .bar i'); if (step !== 'busy' || !d.open || !big) return;
       if (info.step === 'count' && now >= info.start) { info.step = 'rec'; d.redraw(); } else if (info.step === 'count') { const left = Math.ceil((info.start - now) / info.beat), text = left > 4 ? 'Get ready' : String(5 - left); if (shown !== text) big.textContent = shown = text; big.style.setProperty('font-size', left > 4 ? '27px' : ''); }
       else { big.textContent = 'Recording'; fillBar.style.transform = `scaleX(${Math.min(1, (now - info.from) / info.long)})`; }
       frame = requestAnimationFrame(paint); }; frame = requestAnimationFrame(paint); } });
     drawStage();
-    try { take = await job.ready; if (!d.open) return; if (take) { hear(); step = 'done'; } else step = 'ready'; } catch (e) { console.error(e); step = 'ready'; toast(e.name === 'NotAllowedError' ? 'Your browser is blocking the microphone' : 'Could not record. Is something else using the microphone?'); }
-    job = null; if (d.open) d.redraw(); drawStage();
+    try { take = await job.ready; if (!d.open) return; if (take) { hear(); step = 'done'; } else step = 'ready'; } catch (e) { console.error(e); step = 'ready'; toast(trouble(e)); }
+    job = null; if (d.open) { d.redraw(); if (step === 'ready') watch(); } drawStage();
   }
-  d.done = () => { job?.cancel(); cancelAnimationFrame(frame); loops.preview(null); };
+  navigator.mediaDevices.addEventListener('devicechange', look); look(); watch();
+  d.done = () => { navigator.mediaDevices.removeEventListener('devicechange', look); rest(); job?.cancel(); cancelAnimationFrame(frame); loops.preview(null); };
 }
 function newSound() {
   const d = sheet('Add a sound', () => h('form', { style: { display: 'grid', gap: '16px' }, onsubmit: e => { e.preventDefault(); const f = e.target, file = f.file.files[0]; if (file.size > S.maxSound) return toast(`Sounds can be ${Math.round(S.maxSound / 1048576)} MB at most`); attempt(async () => { const up = await upload(file, file.name).done; await api('POST', '/sounds', { name: f.name.value, emoji: f.emoji.value, file: up.id }); d.close(); }); } },
