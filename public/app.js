@@ -774,7 +774,7 @@ function synthView() {
       [pickOne('Key', NOTES.map((n, i) => [i, n]), s.key, v => again({ key: +v })), pickOne('Scale', Object.keys(SCALES).map(n => [n, n]), s.scale, v => again({ scale: v })),
         h('span.octave', null, tap('minus', 'Lower', () => again({ octs: { ...s.octs, [s.k]: Math.max(0, oct - 1) } })), h('span', null, `Octave ${oct}`), tap('plus', 'Higher', () => again({ octs: { ...s.octs, [s.k]: Math.min(6, oct + 1) } })))],
       pickOne('Arpeggio', [[0, 'Off'], [1, 'Up'], [2, 'Down'], [3, 'Up and down']], s.arp, v => setKeys({ arp: +v })), pickOne('Speed', [[4, 'Beats'], [8, 'Half beats'], [16, 'Quarter beats']], s.rate, v => setKeys({ rate: +v })),
-      toggle('chords', 'Chords', 'One pad plays three notes'), toggle('hold', 'Hold', 'Notes keep sounding until you play the next ones'), navigator.requestMIDIAccess && h('button.btn', { type: 'button', 'aria-pressed': String(!!midi), title: 'Play with a MIDI keyboard', onclick: useMidi }, 'MIDI'), h('button.btn', { type: 'button', 'data-do': 'delay', title: 'How long until you hear your own notes', onclick: delaySheet }, delayText()), who);
+      toggle('chords', 'Chords', 'One pad plays three notes'), toggle('hold', 'Hold', 'Notes keep sounding until you play the next ones'), navigator.requestMIDIAccess && h('button.btn', { type: 'button', 'aria-pressed': String(!!midi), title: 'Play with a MIDI keyboard', onclick: useMidi }, 'MIDI'), navigator.requestMIDIAccess && h('button.btn', { type: 'button', 'data-do': 'channels', title: 'Several instruments at once', onclick: channelSheet }, 'Channels'), h('button.btn', { type: 'button', 'data-do': 'delay', title: 'How long until you hear your own notes', onclick: delaySheet }, delayText()), who);
     const wide = sound.drums ? 4 : 8, row = scale.length < 8 ? scale.length : 8, base = 12 * (oct + 1) + s.key, note = d => base + 12 * Math.floor(d / scale.length) + scale[d % scale.length];
     const piano = s.look === 'piano' && !sound.drums, label = code => code === 'Comma' ? ',' : code.slice(-1); grid.classList.toggle('piano', piano);
     if (piano) {
@@ -804,15 +804,36 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => release(e.code));
 addEventListener('blur', () => { for (const id of [...down.keys()]) if (!id.startsWith('m')) release(id); fingers.clear(); });
 async function useMidi() {
-  if (midi) { for (const i of midi.inputs.values()) i.onmidimessage = null; midi.onstatechange = null; midi = null; for (const id of [...down.keys()]) if (id.startsWith('m')) release(id); }
+  if (midi) { for (const i of midi.inputs.values()) i.onmidimessage = null; midi.onstatechange = null; midi = null; for (const c of strips.keys()) hushChannel(c); for (const id of [...down.keys()]) if (id.startsWith('m')) release(id); }
   else {
     try { midi = await navigator.requestMIDIAccess(); } catch { return toast(desktop ? 'This version of the Windows app can\'t use MIDI. Get the newest one under Settings, Windows app.' : 'Your browser is blocking MIDI. Allow it in the address bar, then try again.'); }
     const listen = () => { for (const i of midi?.inputs.values() || []) i.onmidimessage = heardMidi; }; midi.onstatechange = listen; listen(); const names = [...midi.inputs.values()].map(i => i.name); toast(names.length ? `Listening to ${names.join(', ')}` : 'No MIDI keyboard found yet. Plug one in.');
   }
   for (const b of keys?.el.querySelectorAll('.btn') || []) if (b.textContent === 'MIDI') b.setAttribute('aria-pressed', String(!!midi));
 }
+// Each MIDI channel can have its own instrument. Channel 10 is where keyboards send their drum pads, so it starts out as drums.
+const DRUMS = VOICES.findIndex(v => v.drums), channelOf = c => ({ k: c === 10 ? DRUMS : 'screen', level: 1, ...call.prefs.midi?.[c] }), strip = c => { let s = strips.get(c); if (!s) strips.set(c, s = { down: new Set(), pedal: new Set(), foot: false, at: 0 }); return s; }, strips = new Map();
+// Keyboards number their drums in a standard way, with more kinds than there are here. The nearest will do.
+const DRUM_FOR = { 35: 36, 40: 38, 37: 39, 54: 39, 44: 42, 69: 42, 70: 42, 49: 46, 51: 46, 52: 46, 53: 56, 55: 46, 57: 46, 59: 46, 41: 45, 43: 45, 47: 45, 48: 50 };
+function hushChannel(c) { const s = strips.get(c); if (s) { s.down.clear(); s.pedal.clear(); s.foot = false; } synth.partOff(c); }
+function channelMidi(c, set, kind, n, v) {
+  const s = strip(c), drums = VOICES[set.k].drums; if (drums && (kind === 0x90 || kind === 0x80)) n = DRUM_FOR[n] || n; if (drums && kind !== 0xb0 && !KIT.some(([k]) => k === n)) n = KIT[n % KIT.length][0];
+  if (kind === 0x90 && v) { s.down.add(n); s.pedal.delete(n); synth.partOn(c, { k: set.k, arp: 0, rate: 8, ...VOICES[set.k].set, ...keySet().tunes[set.k] }, n, (.25 + v / 127 * .75) * set.level); }
+  else if (kind === 0x80 || kind === 0x90) { s.down.delete(n); if (s.foot && !drums) s.pedal.add(n); else synth.partOff(c, [n]); }
+  else if (kind === 0xb0 && n === 64) { s.foot = v >= 64; if (!s.foot) { synth.partOff(c, [...s.pedal].filter(x => !s.down.has(x))); s.pedal.clear(); } }
+  else if (kind === 0xb0 && (n === 120 || n === 123)) hushChannel(c);
+}
+function channelSheet() {
+  const lights = new Map(), d = sheet('MIDI channels', () => [h('p', null, 'Give each channel its own instrument to play several at once. Set the channel on your keyboard, or per track in your music program.'),
+    h('div.channels', null, Array.from({ length: 16 }, (_, i) => { const c = i + 1, now = channelOf(c), light = h('i.lit', { title: 'Lights up when something arrives here' }), own = typeof now.k === 'number', keep = o => { hushChannel(c); if (now.k === 'screen') quietKeys(); call.set('midi', { ...call.prefs.midi, [c]: { ...channelOf(c), ...o } }); }; lights.set(c, light);
+      return h('div.channel', null, light, h('b', null, c), h('select', { 'aria-label': `Instrument on channel ${c}`, 'data-channel': c, onchange: e => { const v = e.target.value; keep({ k: ['screen', 'off'].includes(v) ? v : +v }); d.redraw(); } }, h('option', { value: 'screen', selected: now.k === 'screen' }, 'On screen'), h('option', { value: 'off', selected: now.k === 'off' }, 'Nothing'), h('optgroup', { label: 'Its own' }, VOICES.map((v, k) => h('option', { value: k, selected: now.k === k }, v.name)))),
+        h('input', { type: 'range', min: .05, max: 1, step: .05, value: now.level, disabled: !own, 'aria-label': `Volume of channel ${c}`, title: 'Volume, for everyone', onchange: e => keep({ level: +e.target.value }) })); })),
+    h('p.hint', null, 'An instrument sounds the way you last set it on the screen. Arpeggio, chords and Hold work only with the one on the screen. A loop records everything you play.')], 'midis');
+  const timer = setInterval(() => { for (const [c, l] of lights) l.classList.toggle('on', Date.now() - strip(c).at < 200); }, 60); d.done = () => clearInterval(timer);
+}
 function heardMidi({ data: [what, n, v] }) {
-  if (call.state !== 'on') return; const kind = what & 0xf0; if (!synth.held().size) synth.set(soundNow());
+  if (call.state !== 'on' || what >= 0xf0) return; const kind = what & 0xf0, channel = (what & 15) + 1, set = channelOf(channel); if (kind === 0x90 && v) strip(channel).at = Date.now(); if (set.k === 'off') return; if (typeof set.k === 'number' && VOICES[set.k]) return channelMidi(channel, set, kind, n, v);
+  if (!synth.held().size) synth.set(soundNow());
   if (kind === 0x90 && v) press('m' + n, [n], .25 + v / 127 * .75); else if (kind === 0x80 || kind === 0x90) release('m' + n);
   else if (kind === 0xb0 && n === 64) { pedalDown = v >= 64; if (!pedalDown) { synth.off([...pedal].filter(x => ![...down.values()].flat().includes(x))); pedal.clear(); } }
 }

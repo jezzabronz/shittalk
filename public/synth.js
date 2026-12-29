@@ -88,30 +88,30 @@ function rack(ctx, out, bpm) {
 
 export function makeSynth({ say, loops, prefs, call, lit }) {
   const desk = loops.desk; let ctx, master, fx, timer, tape = [];
-  const players = new Map(), me = fresh();
+  const players = new Map(), me = fresh(true), parts = new Map();   // other people's instruments, the one on your screen, and those you play on their own MIDI channels
   const synth = {}, bpm = () => loops.state?.bpm || 96, stepOf = s => barOf(bpm()) / s.rate;
-  function fresh() { return { held: new Map(), voices: new Map(), all: new Set(), arps: [], first: 0, next: 0, lag: 0, lags: [], s: null }; }
+  function fresh(own) { return { own, held: new Map(), voices: new Map(), all: new Set(), arps: [], first: 0, next: 0, lag: 0, lags: [], s: null }; }
 
   async function wake() {
     await desk.wake(); if (ctx) return; ctx = desk.ctx; master = ctx.createGain(); const even = ctx.createGain(), soft = ctx.createWaveShaper(); even.gain.value = LIFT; soft.curve = SOFT; even.connect(soft).connect(master).connect(ctx.destination); fx = rack(ctx, even, bpm()); synth.level();
   }
-  synth.level = () => { if (master) master.gain.value = call.deaf ? 0 : prefs.synthLevel ?? .7; for (const [id, p] of players) if (p.bus) p.bus.in.gain.value = call.volumes?.[id] ?? 1; };
+  synth.level = () => { if (master) master.gain.value = call.deaf ? 0 : prefs.synthLevel ?? .7; for (const p of players.values()) if (p.bus) p.bus.in.gain.value = call.volumes?.[p.user] ?? 1; };
 
   // ---------- Starting and stopping notes, yours and other people's ----------
   function ring(p, n, v, at) {
     p.bus ||= fx.bus(); p.bus.set(p.s); const x = voice(ctx, p.bus.in, p.s, n, v, at); p.all.add(x);
     for (const y of p.all) if (y.over) p.all.delete(y); if (p.all.size > MOST) { const y = p.all.values().next().value; y.kill(); p.all.delete(y); } return x;
   }
-  const when = (p, wall) => p === me ? ctx.currentTime : Math.max(ctx.currentTime, desk.toCtx(wall + p.lag));
+  const when = (p, wall) => p.own ? ctx.currentTime : Math.max(ctx.currentTime, desk.toCtx(wall + p.lag));
   function start(p, notes, v, wall) {
     const idle = !p.held.size, news = notes.filter(n => !p.held.has(n)); for (const n of news) p.held.set(n, v); if (!news.length) return;
     if (p.s.arp) { cut(p, wall); if (idle) p.next = p.first; return tick(); }
-    for (const n of news) { p.voices.get(n)?.stop(when(p, wall)); p.voices.set(n, ring(p, n, v, when(p, wall))); if (p === me) tape.push({ n, v, s: p.s, from: wall, to: null }); }
+    for (const n of news) { p.voices.get(n)?.stop(when(p, wall)); p.voices.set(n, ring(p, n, v, when(p, wall))); if (p.own) tape.push({ p, n, v, s: p.s, from: wall, to: null }); }
   }
   function stop(p, notes, wall) {
     for (const n of notes) {
       if (!p.held.delete(n)) continue; p.voices.get(n)?.stop(when(p, wall)); p.voices.delete(n);
-      if (p === me) for (const e of tape) if (e.n === n && e.to === null) e.to = wall;
+      if (p.own) for (const e of tape) if (e.p === p && e.n === n && e.to === null) e.to = wall;
     }
     if (p.s?.arp) cut(p, wall);
   }
@@ -119,7 +119,7 @@ export function makeSynth({ say, loops, prefs, call, lit }) {
   function tune(p, s, wall) {
     const was = p.s; p.s = s; if (!was || !ctx || Object.keys(s).every(k => s[k] === was[k])) return; p.bus?.set(s);
     if (was.k === s.k && was.arp === s.arp && was.rate === s.rate) { for (const x of p.voices.values()) x.tune(s); if (s.arp) cut(p, wall); return; }
-    const held = [...p.held]; for (const x of p.voices.values()) x.stop(ctx.currentTime); p.voices.clear(); cut(p, wall); if (p === me) for (const e of tape) if (e.to === null) e.to = wall;
+    const held = [...p.held]; for (const x of p.voices.values()) x.stop(ctx.currentTime); p.voices.clear(); cut(p, wall); if (p.own) for (const e of tape) if (e.p === p && e.to === null) e.to = wall;
     p.held.clear(); for (const [n, v] of held) start(p, [n], v, wall);
   }
   function hush(p) { if (!p.s || !ctx) return; stop(p, [...p.held.keys()], desk.fromCtx(ctx.currentTime)); cut(p, 0); }
@@ -138,7 +138,7 @@ export function makeSynth({ say, loops, prefs, call, lit }) {
       if (p.next < now) p.next += Math.ceil((now - p.next) / step) * step;
       for (; p.next < ahead; p.next += step) {
         const at = p.next, n = list[((Math.round((at - p.first) / step) % list.length) + list.length) % list.length], v = p.held.get(n) ?? p.held.values().next().value, x = ring(p, n, v, Math.max(ctx.currentTime, desk.toCtx(at))); x.stop(x.t + step * .8 / 1000);
-        const e = p === me ? { n, v, s: p.s, from: at, to: at + step * .8 } : null; if (e) tape.push(e); p.arps.push({ at, x, e });
+        const e = p === me ? { p, n, v, s: p.s, from: at, to: at + step * .8 } : null; if (e) tape.push(e); p.arps.push({ at, x, e });
       }
       if (p.arps.length > 60) p.arps = p.arps.slice(-40);
     }
@@ -148,7 +148,7 @@ export function makeSynth({ say, loops, prefs, call, lit }) {
   synth.retime = () => { if (!ctx) return; fx.tempo(bpm()); for (const p of [me, ...players.values()]) if (p.s?.arp) { cut(p, 0); p.first = loops.state?.start || 0; p.next = grid(p.s, loops.now()); } tick(); };
 
   // ---------- You ----------
-  const tell = (on, n, v) => say({ t: 'note', on, n, v, at: loops.now(), first: me.first, s: me.s });
+  const tell = (on, n, v, p = me) => say({ t: 'note', part: p.part, on, n, v, at: loops.now(), first: p.first, s: p.s });
   const waiting = new Set();   // pressed while the sound was still starting up
   synth.on = async (notes, v) => {
     if (ctx?.state !== 'running') { notes.forEach(n => waiting.add(n)); await wake(); notes = notes.filter(n => waiting.delete(n)); } if (!me.s) return; const now = loops.now(), news = notes.filter(n => !me.held.has(n)); if (!news.length) return;
@@ -161,12 +161,18 @@ export function makeSynth({ say, loops, prefs, call, lit }) {
   };
   /** How long an arpeggio holds each note, in seconds. Nothing when it is off. */
   synth.gate = s => s.arp ? stepOf(s) * .8 / 1000 : 0;
+  /** An instrument of its own on a MIDI channel, from 1 to 16, beside the one on the screen. */
+  synth.partOn = async (part, s, n, v) => {
+    const key = part + ' ' + n; if (ctx?.state !== 'running') { waiting.add(key); await wake(); if (!waiting.delete(key)) return; }
+    let p = parts.get(part); if (!p) { parts.set(part, p = fresh(true)); p.part = part; } const now = loops.now(); if (p.held.has(n)) { stop(p, [n], now); tell(false, [n], 0, p); } tune(p, s, now); start(p, [n], v, now); tell(true, [n], v, p);
+  };
+  synth.partOff = (part, notes) => { const p = parts.get(part), all = notes || [...p?.held.keys() || []]; for (const n of all) waiting.delete(part + ' ' + n); const had = all.filter(n => p?.held.has(n)); if (!had.length) return; stop(p, had, loops.now()); tell(false, had, 0, p); };
   synth.quiet = () => synth.off([...me.held.keys(), ...waiting]);
   synth.held = () => me.held;
 
   // ---------- Everyone else ----------
   synth.note = async m => {
-    if (!call.channel) return; await wake(); let p = players.get(m.user); if (!p) { players.set(m.user, p = fresh()); p.bus = fx.bus(); synth.level(); }
+    if (!call.channel) return; await wake(); const id = m.user + ' ' + (m.part || 0); let p = players.get(id); if (!p) { players.set(id, p = fresh()); p.user = m.user; p.bus = fx.bus(); synth.level(); }
     // Notes arrive unevenly. Waiting for the slowest of the recent ones keeps the rhythm they were played with.
     const lag = Math.min(400, Math.max(0, desk.fromCtx(ctx.currentTime) - m.at)); p.lags.push(lag); if (p.lags.length > 20) p.lags.shift(); p.lag = Math.max(...p.lags) + (p.lags.length < 8 ? 20 : 4);
     if (m.on) { if (m.s.arp) p.first = m.first; tune(p, m.s, m.at); start(p, m.n, m.v, m.at); } else if (p.s) stop(p, m.n, m.at);
@@ -174,11 +180,11 @@ export function makeSynth({ say, loops, prefs, call, lit }) {
   };
   /** Who is in the call now. Drops the notes of people who left, and tells newcomers what you are holding. */
   let around = new Set(); synth.people = ids => {
-    for (const [id, p] of players) if (!ids.has(id)) { hush(p); players.delete(id); setTimeout(() => p.bus?.end(), 5000); }
-    if (me.held.size && [...ids].some(id => !around.has(id))) setTimeout(() => { for (const [n, v] of me.held) tell(true, [n], v); }, 1500); around = new Set(ids); lit();
+    for (const [id, p] of players) if (!ids.has(p.user)) { hush(p); players.delete(id); setTimeout(() => p.bus?.end(), 5000); }
+    if ([...ids].some(id => !around.has(id))) setTimeout(() => { for (const p of [me, ...parts.values()]) for (const [n, v] of p.held) tell(true, [n], v, p); }, 1500); around = new Set(ids); lit();
   };
-  synth.playing = () => [...players].filter(([, p]) => p.held.size).map(([user, p]) => ({ user, notes: p.held, sound: SOUNDS[p.s.k].name }));
-  synth.stop = () => { hush(me); for (const p of players.values()) { hush(p); p.bus?.end(); } players.clear(); tape = []; around = new Set(); };
+  synth.playing = () => [...players].filter(([, p]) => p.held.size).map(([, p]) => ({ user: p.user, notes: p.held, sound: SOUNDS[p.s.k].name }));
+  synth.stop = () => { hush(me); for (const p of parts.values()) { hush(p); p.bus?.end(); } parts.clear(); for (const p of players.values()) { hush(p); p.bus?.end(); } players.clear(); tape = []; around = new Set(); };
   synth.wake = wake; Object.defineProperty(synth, 'out', { get: () => master }); timer = setInterval(tick, 40);
 
   // ---------- Into a loop ----------

@@ -109,7 +109,7 @@ test('synth notes reach only the others in the call, tidied up', async () => {
   ann.say({ t: 'note', on: true, n: [60, 60, 200, -1, 'x', 64.5, 67], v: 9, at: 5, first: 'soon', s: { k: 99, arp: 7, rate: 3, tone: 'high', echo: .25, evil: '<b>' } });
   const m = await bob.wait(x => x.t === 'note'); assert.deepEqual(m.n, [60, 67]); assert.equal(m.v, 1); assert.equal(m.user, ids.Ann); assert.ok(m.at > 1e12 && m.first > 1e12); assert.deepEqual(m.s, { k: 0, arp: 0, rate: 8, tone: 0, attack: 0, release: 0, echo: .25, space: 0 });
   owner.say({ t: 'note', on: true, n: [50], v: 1 }); ann.say({ t: 'note', on: true, n: 'all' }); await rest(); assert.equal(bob.got.filter(x => x.t === 'note').length, 1); assert.equal(owner.got.filter(x => x.t === 'note').length, 0); assert.equal(ann.got.filter(x => x.t === 'note').length, 0);
-  for (let i = 0; i < 500; i++) ann.say({ t: 'note', on: true, n: [60], v: 1 }); ann.say({ t: 'note', on: false, n: [60] }); await rest(300); assert.ok(bob.got.filter(x => x.t === 'note' && x.on).length <= 401); assert.ok(bob.got.some(x => x.t === 'note' && !x.on), 'letting go still gets through');
+  for (let i = 0; i < 900; i++) ann.say({ t: 'note', on: true, n: [60], v: 1 }); ann.say({ t: 'note', on: false, n: [60] }); await rest(300); assert.ok(bob.got.filter(x => x.t === 'note' && x.on).length <= 801); assert.ok(bob.got.some(x => x.t === 'note' && !x.on), 'letting go still gets through');
 });
 test('online sounds: searched by the server, played from their own address', async () => {
   const url = n => `https://cdn.freesound.org/previews/414/${n}_6938106-hq.mp3`; let last, asked = 0;

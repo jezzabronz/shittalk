@@ -6,7 +6,8 @@ Chat, voice, video and screen sharing for you and your friends, on your own serv
 - A mixing deck: two decks, a crossfader, EQ and beat matching, with your own music
 - Record the call, crop it, and post it or put it on the soundboard. Everyone sees when somebody records
 - A soundboard, with hundreds of thousands of online sounds if you add a free key from Freesound (Settings, This place)
-- A synth to play together in a call, on screen, with computer keys or a MIDI keyboard, and to record into loops
+- A synth to play together in a call, on screen, with computer keys or a MIDI keyboard, and to record into loops.
+  Every MIDI channel can have its own instrument
 - A chat beside every call, and a search through everything ever said
 - GIFs and stickers, with a free key from KLIPY (Settings, This place)
 - Voice and video calls, meant for up to about 10 people
