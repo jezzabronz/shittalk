@@ -66,6 +66,13 @@ export function makeCall({ api, changed, toast, live }) {
     } catch { /* no sound, no problem */ }
   };
 
+  /** The noise for a new message: a sound of your choice, five seconds of it at most, or the usual blip if it can't be played. */
+  let dinging, dingAt = 0, fading;
+  call.ding = src => {
+    if (call.deaf) return; const usual = () => call.blip(740, 990); if (!src) return usual(); if (Date.now() - dingAt < 800) return; dingAt = Date.now();   // a burst of messages is one noise
+    dinging?.pause(); clearInterval(fading); const a = dinging = new Audio(src), loud = prefs.dingLevel ?? .6; a.volume = loud; if (prefs.speaker) a.setSinkId?.(prefs.speaker).catch(() => {});
+    a.play().then(() => { fading = setInterval(() => { if (a !== dinging || a.paused) return clearInterval(fading); if (a.currentTime > 4.5) a.volume = Math.max(0, loud * (5 - a.currentTime) * 2); if (a.currentTime >= 5) a.pause(); }, 50); }, e => { if (e.name !== 'AbortError') usual(); });
+  };
   call.report = () => live({ t: 'voice', channel: call.state === 'on' ? call.channel : null, muted: call.muted || !!call.hushed || !!prefs.ptt && !call.holding, deaf: call.deaf, video: call.camera, screen: call.screen, rec: !!call.recording });
   const level = p => p.setVolume(call.deaf ? 0 : call.volumes[p.identity] ?? 1);
   const levels = () => call.room?.remoteParticipants.forEach(p => { level(p); p.setVolume(call.deaf ? 0 : call.volumes[p.identity] ?? 1, LK.Track.Source.ScreenShareAudio); });
