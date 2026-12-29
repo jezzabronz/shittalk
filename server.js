@@ -1,0 +1,647 @@
+import http from 'node:http';
+import https from 'node:https';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { pipeline } from 'node:stream/promises';
+import { Transform } from 'node:stream';
+import { WebSocketServer } from 'ws';
+import * as webpush from 'web-push';
+import { openDb } from './db.js';
+import { token, hash, hashPassword, checkPassword, limiter, livekitToken } from './auth.js';
+
+export const APP = 'Blabrador';
+const VERSION = process.env.APP_VERSION || 'dev';
+const HERE = import.meta.dirname;
+const DAY = 86_400_000;
+const PORT = +(process.env.PORT || 8110);
+const DATA = process.env.DATA_DIR || '/data';
+const MEDIA = new URL(process.env.LIVEKIT_URL || 'http://host.docker.internal:7880');
+const MAX_FILE = +(process.env.MAX_UPLOAD_MB || 50) * 1024 * 1024;
+const MAX_SOUND = 2 * 1024 * 1024;
+const ADDRESS = (process.env.SERVER_ADDRESS || '').trim();
+const TRIAL = +(process.env.TRIAL_HTTPS_PORT || 0);
+
+// ---------- Start-up ----------
+fs.mkdirSync(path.join(DATA, 'files'), { recursive: true });
+fs.mkdirSync(path.join(DATA, 'livekit'), { recursive: true });
+if (process.getuid?.() === 0) {   // hand the folder to its owner, then stop being root
+  const own = fs.statSync(DATA), uid = own.uid || 1000, gid = own.gid || 1000;
+  const give = p => { fs.lchownSync(p, uid, gid); if (fs.lstatSync(p).isDirectory()) for (const n of fs.readdirSync(p)) give(path.join(p, n)); };
+  give(DATA);
+  process.setgroups([gid]); process.setgid(gid); process.setuid(uid);
+}
+process.umask(0o077);
+export const db = openDb(path.join(DATA, 'blabrador.db'));
+const lkKey = db.setting('livekit_key', () => 'lk' + token(9).replace(/[-_]/g, 'x'));
+const lkSecret = db.setting('livekit_secret', () => token(36));
+const vapid = JSON.parse(db.setting('vapid', () => JSON.stringify(webpush.generateVAPIDKeys())));
+webpush.setVapidDetails(process.env.PUBLIC_URL?.startsWith('https://') ? process.env.PUBLIC_URL : 'mailto:admin@example.com', vapid.publicKey, vapid.privateKey);
+// The media server reads this file when it starts, so nobody has to copy keys around.
+fs.writeFileSync(path.join(DATA, 'livekit', 'livekit.yaml'), JSON.stringify({
+  port: +(MEDIA.port || 7880), log_level: 'warn', keys: { [lkKey]: lkSecret },
+  rtc: {
+    tcp_port: 7881, udp_port: 7882, use_external_ip: process.env.INTERNET === '1', advertise_internal_ip: process.env.INTERNET === '1',
+    ...(ADDRESS && { ips: { includes: [ADDRESS + (ADDRESS.includes(':') ? '/128' : '/32')] } }),
+  },
+  room: { empty_timeout: 30, departure_timeout: 5 },
+}, null, 2));
+
+if (!db.get('SELECT 1 FROM channels')) {
+  db.run("INSERT INTO channels (name, kind, pos) VALUES ('general', 'text', 0), ('Kennel', 'voice', 1)");
+}
+
+function link(base, code) { return (process.env.PUBLIC_URL || base || `http://localhost:${PORT}`).replace(/\/$/, '') + '/#join=' + code; }
+
+// ---------- Small helpers ----------
+class Oops extends Error { constructor(code, text) { super(text); this.code = code; } }
+const no = (code, text) => { throw new Oops(code, text); };
+const str = (v, max, what, min = 1) => {
+  if (typeof v !== 'string') no(400, `${what} is missing`);
+  v = v.trim();
+  if (v.length < min) no(400, `${what} is too short`);
+  if (v.length > max) no(400, `${what} is too long (${max} letters at most)`);
+  return v;
+};
+const int = v => { const n = Number(v); return Number.isSafeInteger(n) && n > 0 ? n : no(400, 'That is not a valid number'); };
+const RANK = { member: 0, admin: 1, owner: 2 };
+const admin = u => RANK[u.role] >= 1 || no(403, 'Only an admin can do that');
+const above = (me, them) => RANK[me.role] > RANK[them.role] || no(403, 'You can\'t do that to them');
+const cleanName = v => {
+  const n = str(v, 24, 'The name', 2);
+  return /^[\p{L}\p{N}_.-]+$/u.test(n) ? n : no(400, 'Use letters, numbers, dots, dashes and underscores, without spaces');
+};
+const password = v => typeof v === 'string' && v.length >= 10 && v.length <= 200 ? v : no(400, 'Use a password of at least 10 characters');
+const emoji = v => { const e = str(v, 16, 'The emoji'); return /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e) ? e : no(400, 'That is not an emoji'); };
+
+const logins = limiter(8, 10 * 60_000), joins = limiter(20, 10 * 60_000), posts = limiter(12, 8_000), barks = limiter(6, 5_000), typers = limiter(20, 10_000), uploads = limiter(40, 10 * 60_000);
+
+function address(req) {
+  const from = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  const near = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd])/.test(from);   // a reverse proxy on this network
+  return near ? (req.headers['x-forwarded-for'] || '').split(',').pop().trim() || from : from;
+}
+const isSecure = req => !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https';
+
+// ---------- What people are shown ----------
+const userView = u => ({ id: u.id, name: u.name, role: u.role, hue: u.hue, avatar: u.avatar, banned: !!u.banned });
+const users = () => db.all('SELECT * FROM users ORDER BY name COLLATE NOCASE').map(userView);
+const channel = id => db.get('SELECT * FROM channels WHERE id = ?', int(id));
+const mayEnter = (u, c) => !!c && (c.kind !== 'dm' || c.a === u.id || c.b === u.id);
+const enter = (u, id) => { const c = channel(id); return mayEnter(u, c) ? c : no(404, 'That channel doesn\'t exist'); };
+const channelView = c => ({ id: c.id, name: c.name, kind: c.kind, pos: c.pos, ...(c.kind === 'dm' && { with: [c.a, c.b] }) });
+const channelsFor = u => db.all(`SELECT * FROM channels WHERE kind != 'dm' OR a = ? OR b = ? ORDER BY pos, id`, u.id, u.id).map(channelView);
+const sounds = () => db.all('SELECT id, name, emoji, file, user FROM sounds ORDER BY name COLLATE NOCASE');
+
+function messageViews(rows) {
+  return rows.map(m => {
+    const r = m.reply && db.get('SELECT id, user, text FROM messages WHERE id = ?', m.reply);
+    const reactions = {};
+    for (const x of db.all('SELECT emoji, user FROM reactions WHERE message = ? ORDER BY rowid', m.id)) (reactions[x.emoji] ||= []).push(x.user);
+    return {
+      id: m.id, channel: m.channel, user: m.user, text: m.text, at: m.at, edited: m.edited, reactions,
+      reply: m.reply ? (r ? { id: r.id, user: r.user, text: r.text.slice(0, 140) } : { id: 0 }) : null,
+      files: db.all('SELECT id, name, type, size FROM files WHERE message = ? ORDER BY rowid', m.id),
+    };
+  });
+}
+const message = id => db.get('SELECT * FROM messages WHERE id = ?', int(id)) || no(404, 'That message is gone');
+
+function unread(u) {
+  const out = {};
+  for (const r of db.all(`SELECT c.id, COUNT(m.id) n FROM channels c JOIN messages m ON m.channel = c.id
+      LEFT JOIN reads r ON r.channel = c.id AND r.user = ?1
+      WHERE (c.kind != 'dm' OR c.a = ?1 OR c.b = ?1) AND m.user != ?1 AND m.id > COALESCE(r.last, 0) AND m.at > ?2 GROUP BY c.id`, u.id, u.created)) out[r.id] = r.n;
+  return out;
+}
+
+// ---------- Live connections ----------
+const conns = new Set();
+const send = (c, m) => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify(m)); };
+const tell = (m, only) => { for (const c of conns) if (!only || only(c)) send(c, m); };
+const audience = c => conn => mayEnter(conn.user, c);
+const online = () => [...new Set([...conns].map(c => c.user.id))];
+const voices = () => [...conns].filter(c => c.voice).map(c => ({ user: c.user.id, ...c.voice }));
+// A private call is only shown to the two people in it.
+const tellVoices = () => { for (const c of conns) send(c, { t: 'voice', voices: voices().filter(v => mayEnter(c.user, channel(v.channel))) }); };
+const tellUsers = () => tell({ t: 'users', users: users() });
+const tellChannels = () => { for (const c of conns) send(c, { t: 'channels', channels: channelsFor(c.user) }); };
+
+async function livekit(method, room, body) {
+  const pass = livekitToken(lkKey, lkSecret, { roomAdmin: true, room }, { seconds: 60 });
+  const r = await fetch(new URL('/twirp/livekit.RoomService/' + method, MEDIA), {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + pass }, body: JSON.stringify({ room, ...body }), signal: AbortSignal.timeout(5000),
+  });
+  if (!r.ok && r.status !== 404) throw new Error('LiveKit answered ' + r.status);
+}
+const room = id => 'ch-' + id;
+
+/** Signs someone out everywhere and takes them out of any call. */
+function throwOut(id, why) {
+  db.run('DELETE FROM sessions WHERE user = ?', id);
+  db.run('DELETE FROM push WHERE user = ?', id);
+  for (const c of [...conns]) if (c.user.id === id) {
+    if (c.voice) livekit('RemoveParticipant', room(c.voice.channel), { identity: String(id) }).catch(e => console.error('could not end their call:', e.message));
+    send(c, { t: 'out', why });
+    c.ws.close(4001);
+  }
+}
+
+// ---------- Notifications ----------
+const PUSH_HOSTS = /^(fcm\.googleapis\.com|([\w-]+\.)*push\.services\.mozilla\.com|([\w-]+\.)*push\.apple\.com|([\w-]+\.)*notify\.windows\.com)$/;
+async function push(user, note) {
+  for (const s of db.all('SELECT * FROM push WHERE user = ?', user)) {
+    try {
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: JSON.parse(s.keys) }, JSON.stringify(note), { TTL: DAY / 1000, urgency: 'high', timeout: 10_000 });
+    } catch (e) {
+      if (e.statusCode === 404 || e.statusCode === 410) db.run('DELETE FROM push WHERE endpoint = ?', s.endpoint);
+      else console.error('notification not sent:', e.statusCode || e.message);
+    }
+  }
+}
+const mentions = (text, name) => text.toLowerCase().split(/[^\p{L}\p{N}_.@-]+/u).some(w => [`@${name.toLowerCase()}`, '@everyone'].includes(w.replace(/[.-]+$/, '')));
+function notify(c, from, text, filesCount) {
+  const looking = new Set([...conns].filter(x => x.visible).map(x => x.user.id));
+  for (const u of db.all('SELECT * FROM users WHERE banned = 0 AND id != ?', from.id)) {
+    if (!mayEnter(u, c) || looking.has(u.id) || u.notify === 'none') continue;
+    if (u.notify === 'mentions' && c.kind !== 'dm' && !mentions(text, u.name)) continue;
+    push(u.id, { title: c.kind === 'dm' ? from.name : `${from.name} in #${c.name}`, body: text.slice(0, 180) || (filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id });
+  }
+}
+
+// ---------- The API ----------
+const routes = [];
+const on = (method, pattern, run, open = false) => routes.push({ method, open, run, re: new RegExp('^' + pattern.replace(/:\w+/g, '([\\w-]+)') + '$') });
+
+function startSession(req, user) {
+  const t = token();
+  db.run('INSERT INTO sessions VALUES (?, ?, ?)', hash(t), user, Date.now());
+  return { 'set-cookie': `bb=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${60 * 24 * 3600}${isSecure(req) ? '; Secure' : ''}` };
+}
+function sessionOf(req) {
+  const t = /(?:^|; )bb=([\w-]{20,})/.exec(req.headers.cookie || '')?.[1];
+  if (!t) return null;
+  const h = hash(t);
+  const u = db.get('SELECT u.*, s.hash, s.seen FROM sessions s JOIN users u ON u.id = s.user WHERE s.hash = ? AND u.banned = 0 AND s.seen > ?', h, Date.now() - 60 * DAY);
+  if (u && u.seen < Date.now() - DAY / 4) db.run('UPDATE sessions SET seen = ? WHERE hash = ?', Date.now(), h);
+  return u;
+}
+
+on('POST', '/api/login', async ({ req, body }) => {
+  const name = str(body.name, 24, 'The name'), pass = typeof body.password === 'string' ? body.password.slice(0, 200) : '';
+  const keys = ['a' + address(req), 'n' + name.toLowerCase()];
+  if (keys.some(k => logins.blocked(k))) no(429, 'Too many wrong tries. Wait 10 minutes.');
+  const u = db.get('SELECT * FROM users WHERE name = ?', name);
+  // Takes the same time whether or not the name exists.
+  const ok = await checkPassword(pass, u?.pass || await blank);
+  if (!u || !ok) { keys.forEach(k => logins.hit(k)); no(401, 'Wrong name or password'); }
+  if (u.banned) no(403, 'This account has been banned');
+  logins.clear(keys[1]);
+  return { head: startSession(req, u.id), ok: true };
+}, true);
+const blank = hashPassword(token());
+
+const invite = code => db.get('SELECT * FROM invites WHERE code = ? AND uses > 0 AND expires > ?', String(code).slice(0, 64), Date.now()) || no(404, 'This link has expired or been used up. Ask for a new one.');
+on('GET', '/api/invite/:code', ({ args, req }) => {
+  if (joins.hit(address(req))) no(429, 'Too many tries. Wait 10 minutes.');
+  const i = invite(args[0]);
+  return { setup: !!i.setup, reset: i.reset ? db.get('SELECT name FROM users WHERE id = ?', i.reset).name : null, by: i.by && !i.reset ? db.get('SELECT name FROM users WHERE id = ?', i.by).name : null, place: place() };
+}, true);
+on('POST', '/api/join', async ({ req, body }) => {
+  if (joins.hit(address(req))) no(429, 'Too many tries. Wait 10 minutes.');
+  let i = invite(body.code);
+  const pass = await hashPassword(password(body.password));
+  const user = db.tx(() => {
+    i = invite(body.code);   // again: another person may have used it while the password was being prepared
+    db.run('UPDATE invites SET uses = uses - 1 WHERE code = ?', i.code);
+    if (i.reset) {
+      db.run('UPDATE users SET pass = ? WHERE id = ?', pass, i.reset);
+      db.run('DELETE FROM sessions WHERE user = ?', i.reset);
+      return i.reset;
+    }
+    const name = cleanName(body.name);
+    if (name.toLowerCase() === 'everyone' || db.get('SELECT 1 FROM users WHERE name = ?', name)) no(409, 'That name is taken');
+    if (i.setup && db.get('SELECT 1 FROM users')) no(409, 'This has already been set up');
+    const id = Number(db.run('INSERT INTO users (name, pass, role, hue, created) VALUES (?, ?, ?, ?, ?)', name, pass, i.setup ? 'owner' : 'member', Math.floor(Math.random() * 360), Date.now()).lastInsertRowid);
+    if (i.setup) for (const [name, e] of [['Woof', '🐶'], ['Squeaky toy', '🦴'], ['Airhorn', '📯'], ['Sad trombone', '🎺'], ['Ba dum tss', '🥁']]) {
+      const f = token(18), from = path.join(HERE, 'sounds', name + '.wav');
+      fs.copyFileSync(from, filePath(f));
+      db.run('INSERT INTO files (id, user, name, type, size, at, used) VALUES (?, ?, ?, ?, ?, ?, ?)', f, id, name + '.wav', 'audio/wav', fs.statSync(from).size, Date.now(), 'sound');
+      db.run('INSERT INTO sounds (name, emoji, file, user) VALUES (?, ?, ?, ?)', name, e, f, id);
+    }
+    // Start with a clean slate instead of everything ever said being unread.
+    db.run(`INSERT INTO reads SELECT ?, channel, MAX(id) FROM messages GROUP BY channel`, id);
+    return id;
+  });
+  if (i.reset) for (const c of [...conns]) if (c.user.id === user) c.ws.close(4001);
+  tellUsers();
+  return { head: startSession(req, user), ok: true };
+}, true);
+on('GET', '/api/hello', () => ({ ok: true }));
+on('POST', '/api/logout', ({ me }) => {
+  db.run('DELETE FROM sessions WHERE hash = ?', me.hash);
+  for (const c of [...conns]) if (c.session === me.hash) c.ws.close(4001);
+  return { head: { 'set-cookie': 'bb=; Path=/; Max-Age=0' }, ok: true };
+});
+
+const place = () => db.setting('place') || APP;
+on('PATCH', '/api/me', async ({ me, body }) => {
+  if (body.notify !== undefined) db.run('UPDATE users SET notify = ? WHERE id = ?', ['all', 'mentions', 'none'].includes(body.notify) ? body.notify : no(400, 'Unknown setting'), me.id);
+  if (body.hue !== undefined) db.run('UPDATE users SET hue = ? WHERE id = ?', Math.abs(Math.trunc(+body.hue || 0)) % 360, me.id);
+  if (body.avatar !== undefined) {
+    if (body.avatar !== null) own(me, body.avatar, 'avatar', /^image\//, MAX_SOUND);
+    if (me.avatar) forget(me.avatar);
+    db.run('UPDATE users SET avatar = ? WHERE id = ?', body.avatar, me.id);
+  }
+  if (body.password !== undefined) {
+    if (logins.blocked('p' + me.id)) no(429, 'Too many wrong tries. Wait 10 minutes.');
+    if (!await checkPassword(String(body.old || '').slice(0, 200), me.pass)) { logins.hit('p' + me.id); no(403, 'Your current password is wrong'); }
+    db.run('UPDATE users SET pass = ? WHERE id = ?', await hashPassword(password(body.password)), me.id);
+    db.run('DELETE FROM sessions WHERE user = ? AND hash != ?', me.id, me.hash);
+    for (const c of [...conns]) if (c.user.id === me.id && c.session !== me.hash) c.ws.close(4001);
+  }
+  tellUsers();
+  return { ok: true };
+});
+on('PATCH', '/api/place', ({ me, body }) => {
+  admin(me);
+  const name = str(body.name, 40, 'The name');
+  db.run("INSERT INTO settings VALUES ('place', ?) ON CONFLICT DO UPDATE SET value = excluded.value", name);
+  tell({ t: 'place', name });
+  return { ok: true };
+});
+
+// Invites and members
+const newInvite = (by, uses, days, extra = {}) => {
+  const code = token(12);
+  db.run('INSERT INTO invites (code, by, uses, expires, reset, setup) VALUES (?, ?, ?, ?, ?, ?)', code, by, uses, Date.now() + days * DAY, extra.reset ?? null, extra.setup ? 1 : 0);
+  return code;
+};
+on('GET', '/api/invites', ({ me }) => { admin(me); return { invites: db.all('SELECT code, by, uses, expires FROM invites WHERE uses > 0 AND expires > ? AND reset IS NULL AND setup = 0 ORDER BY expires', Date.now()) }; });
+on('POST', '/api/invites', ({ me, body }) => { admin(me); return { code: newInvite(me.id, Math.min(100, int(body.uses ?? 1)), Math.min(30, int(body.days ?? 7))) }; });
+on('DELETE', '/api/invites/:code', ({ me, args }) => { admin(me); db.run('DELETE FROM invites WHERE code = ? AND reset IS NULL AND setup = 0', args[0]); return { ok: true }; });
+const member = id => db.get('SELECT * FROM users WHERE id = ?', int(id)) || no(404, 'No such person');
+on('POST', '/api/users/:id/:what', ({ me, args: [id, what], body }) => {
+  admin(me);
+  const them = member(id);
+  above(me, them);
+  if (what === 'reset') return { code: newInvite(me.id, 1, 1, { reset: them.id }) };
+  if (what === 'kick') throwOut(them.id, 'You were sent to the kennel. You can sign in again.');
+  else if (what === 'ban') {
+    db.run('UPDATE users SET banned = 1 WHERE id = ?', them.id);
+    db.run('DELETE FROM invites WHERE by = ? OR reset = ?', them.id, them.id);
+    throwOut(them.id, 'You have been banned.');
+  } else if (what === 'unban') db.run('UPDATE users SET banned = 0 WHERE id = ?', them.id);
+  else if (what === 'role') {
+    if (me.role !== 'owner') no(403, 'Only the owner can do that');
+    db.run('UPDATE users SET role = ? WHERE id = ?', body.role === 'admin' ? 'admin' : 'member', them.id);
+    refresh(them.id);
+  } else no(404, 'Not found');
+  tellUsers();
+  return { ok: true };
+});
+const refresh = id => { const u = db.get('SELECT * FROM users WHERE id = ?', id); for (const c of conns) if (c.user.id === id) c.user = u; };
+
+// Channels
+const channelName = v => str(v, 32, 'The channel name').replace(/\s+/g, ' ');
+on('POST', '/api/channels', ({ me, body }) => {
+  admin(me);
+  const kind = body.kind === 'voice' ? 'voice' : 'text';
+  const name = channelName(body.name);
+  if (db.get("SELECT COUNT(*) n FROM channels WHERE kind != 'dm'").n >= 100) no(400, 'That is enough channels');
+  const id = Number(db.run("INSERT INTO channels (name, kind, pos) SELECT ?, ?, COALESCE(MAX(pos), 0) + 1 FROM channels WHERE kind != 'dm'", name, kind).lastInsertRowid);
+  tellChannels();
+  return { id };
+});
+on('PATCH', '/api/channels/:id', ({ me, args, body }) => {
+  admin(me);
+  const c = enter(me, args[0]);
+  if (c.kind === 'dm') no(400, 'Private chats have no name');
+  db.run('UPDATE channels SET name = ? WHERE id = ?', channelName(body.name), c.id);
+  tellChannels();
+  return { ok: true };
+});
+on('DELETE', '/api/channels/:id', ({ me, args }) => {
+  admin(me);
+  const c = enter(me, args[0]);
+  if (c.kind === 'dm') no(400, 'Private chats can\'t be deleted');
+  const files = db.all('SELECT f.id FROM files f JOIN messages m ON m.id = f.message WHERE m.channel = ?', c.id);
+  files.forEach(f => forget(f.id));
+  db.run('DELETE FROM channels WHERE id = ?', c.id);
+  for (const x of conns) if (x.voice?.channel === c.id) x.voice = null;
+  livekit('DeleteRoom', room(c.id), {}).catch(() => {});
+  tellChannels(); tellVoices();
+  return { ok: true };
+});
+on('POST', '/api/dm', ({ me, body }) => {
+  const them = member(body.user);
+  if (them.id === me.id) no(400, 'That\'s you');
+  const [a, b] = [me.id, them.id].sort((x, y) => x - y);
+  db.run("INSERT INTO channels (name, kind, a, b) VALUES ('', 'dm', ?, ?) ON CONFLICT DO NOTHING", a, b);
+  const c = db.get('SELECT * FROM channels WHERE a = ? AND b = ?', a, b);
+  for (const x of conns) if (mayEnter(x.user, c)) send(x, { t: 'channels', channels: channelsFor(x.user) });
+  return { id: c.id };
+});
+
+// Messages
+on('GET', '/api/channels/:id/messages', ({ me, args, query }) => {
+  const c = enter(me, args[0]);
+  const rows = db.all('SELECT * FROM messages WHERE channel = ? AND id < ? ORDER BY id DESC LIMIT 51', c.id, query.get('before') ? int(query.get('before')) : Number.MAX_SAFE_INTEGER);
+  return { more: rows.length > 50, messages: messageViews(rows.slice(0, 50).reverse()) };
+});
+on('POST', '/api/channels/:id/messages', ({ me, args, body }) => {
+  const c = enter(me, args[0]);
+  if (posts.hit('u' + me.id)) no(429, 'Slow down a little');
+  const files = Array.isArray(body.files) ? body.files.slice(0, 10) : [];
+  const text = str(body.text ?? '', 4000, 'The message', files.length ? 0 : 1);
+  if (c.kind === 'dm' && member(c.a === me.id ? c.b : c.a).banned) no(403, 'They are no longer here');
+  if (body.reply && message(body.reply).channel !== c.id) no(400, 'You can only reply in the same channel');
+  const id = db.tx(() => {
+    files.forEach(f => own(me, f, 'message'));
+    const id = Number(db.run('INSERT INTO messages (channel, user, text, reply, at) VALUES (?, ?, ?, ?, ?)', c.id, me.id, text, body.reply || null, Date.now()).lastInsertRowid);
+    files.forEach(f => db.run('UPDATE files SET message = ? WHERE id = ?', id, f));
+    markRead(me.id, c.id, id);
+    return id;
+  });
+  const m = messageViews([message(id)])[0];
+  tell({ t: 'message', message: m }, audience(c));
+  notify(c, me, text, files.length);
+  return { message: m };
+});
+on('PATCH', '/api/messages/:id', ({ me, args, body }) => {
+  const m = message(args[0]), c = enter(me, m.channel);
+  if (m.user !== me.id) no(403, 'You can only edit your own messages');
+  const hasFiles = db.get('SELECT 1 FROM files WHERE message = ?', m.id);
+  db.run('UPDATE messages SET text = ?, edited = ? WHERE id = ?', str(body.text, 4000, 'The message', hasFiles ? 0 : 1), Date.now(), m.id);
+  tell({ t: 'changed', message: messageViews([message(m.id)])[0] }, audience(c));
+  return { ok: true };
+});
+on('DELETE', '/api/messages/:id', ({ me, args }) => {
+  const m = message(args[0]), c = enter(me, m.channel);
+  if (m.user !== me.id && (c.kind === 'dm' || RANK[me.role] < 1)) no(403, 'You can only delete your own messages');
+  db.all('SELECT id FROM files WHERE message = ?', m.id).forEach(f => forget(f.id));
+  db.run('DELETE FROM messages WHERE id = ?', m.id);
+  tell({ t: 'gone', id: m.id, channel: c.id }, audience(c));
+  return { ok: true };
+});
+on('POST', '/api/messages/:id/react', ({ me, args, body }) => {
+  const m = message(args[0]), c = enter(me, m.channel), e = emoji(body.emoji);
+  if (posts.hit('r' + me.id)) no(429, 'Slow down a little');
+  if (!db.run('DELETE FROM reactions WHERE message = ? AND user = ? AND emoji = ?', m.id, me.id, e).changes) {
+    const kinds = db.all('SELECT DISTINCT emoji FROM reactions WHERE message = ?', m.id).map(x => x.emoji);
+    if (kinds.length >= 20 && !kinds.includes(e)) no(400, 'That message has enough reactions');
+    db.run('INSERT INTO reactions VALUES (?, ?, ?)', m.id, me.id, e);
+  }
+  tell({ t: 'changed', message: messageViews([message(m.id)])[0] }, audience(c));
+  return { ok: true };
+});
+const markRead = (user, c, last) => db.run('INSERT INTO reads VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last = MAX(last, excluded.last)', user, c, last);
+
+// Files. Only these kinds are ever shown in the page. Anything else can only be downloaded.
+const SHOWN = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'video/mp4', 'video/webm', 'video/quicktime', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/ogg', 'audio/wav', 'audio/webm', 'audio/flac']);
+const filePath = id => path.join(DATA, 'files', id);
+function own(me, id, used, type, max = Infinity) {
+  const f = db.get('SELECT * FROM files WHERE id = ? AND user = ? AND message IS NULL AND used IS NULL', String(id), me.id) || no(400, 'That file is missing. Try adding it again.');
+  if (type && !type.test(f.type)) no(400, 'That kind of file can\'t be used here');
+  if (f.size > max) no(400, `That file is too big (${Math.round(max / 1048576)} MB at most)`);
+  db.run('UPDATE files SET used = ? WHERE id = ?', used, f.id);
+  return f;
+}
+function forget(id) { db.run('DELETE FROM files WHERE id = ?', id); fs.rm(filePath(id), { force: true }, () => {}); }
+async function upload(req, me, query) {
+  if (uploads.hit('u' + me.id)) no(429, 'That is a lot of files. Wait a few minutes.');
+  const name = str((query.get('name') || 'file').replace(/[\u0000-\u001f\u007f/\\\u202a-\u202e\u2066-\u2069]/g, ' '), 300, 'The file name').slice(-120);
+  const given = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  const tooBig = () => no(413, `That file is too big (${Math.round(MAX_FILE / 1048576)} MB at most)`);
+  if (+(req.headers['content-length'] || 0) > MAX_FILE) tooBig();
+  const id = token(18);
+  let size = 0;
+  try {
+    await pipeline(req, new Transform({ transform(b, _, done) { size += b.length; done(size > MAX_FILE ? new Oops(413, 'That file is too big') : null, b); } }), fs.createWriteStream(filePath(id)));
+    if (!size) no(400, 'That file is empty');
+  } catch (e) { fs.rm(filePath(id), { force: true }, () => {}); throw e; }
+  const type = SHOWN.has(given) ? given : 'application/octet-stream';
+  db.run('INSERT INTO files (id, user, name, type, size, at) VALUES (?, ?, ?, ?, ?, ?)', id, me.id, name, type, size, Date.now());
+  return { id, name, type, size };
+}
+function download(req, res, me, id) {
+  const f = db.get('SELECT f.*, m.channel FROM files f LEFT JOIN messages m ON m.id = f.message WHERE f.id = ?', id);
+  if (!f || (f.channel ? !mayEnter(me, channel(f.channel)) : !f.used && f.user !== me.id)) no(404, 'That file is gone');
+  const head = {
+    'content-type': f.type, 'cache-control': 'private, max-age=31536000, immutable', 'accept-ranges': 'bytes', 'content-security-policy': "default-src 'none'; sandbox",
+    'content-disposition': (SHOWN.has(f.type) ? 'inline' : 'attachment') + `; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16))}`,
+  };
+  const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  let start = 0, end = f.size - 1, code = 200;
+  if (r && (r[1] || r[2])) {
+    if (r[1]) { start = +r[1]; if (r[2]) end = Math.min(end, +r[2]); } else start = Math.max(0, f.size - +r[2]);
+    if (start > end) { res.writeHead(416, { ...SAFE, 'content-range': `bytes */${f.size}` }).end(); return; }
+    code = 206; head['content-range'] = `bytes ${start}-${end}/${f.size}`;
+  }
+  res.writeHead(code, { ...SAFE, ...head, 'content-length': end - start + 1 });
+  if (req.method === 'HEAD') return res.end();
+  pipeline(fs.createReadStream(filePath(id), { start, end }), res).catch(() => {});
+}
+
+// Soundboard
+on('POST', '/api/sounds', ({ me, body }) => {
+  if (db.get('SELECT COUNT(*) n FROM sounds').n >= 200) no(400, 'The bark box is full');
+  const name = str(body.name, 24, 'The name'), e = emoji(body.emoji || '🐶');
+  const f = own(me, body.file, 'sound', /^(audio|video)\//, MAX_SOUND);
+  db.run('INSERT INTO sounds (name, emoji, file, user) VALUES (?, ?, ?, ?)', name, e, f.id, me.id);
+  tell({ t: 'sounds', sounds: sounds() });
+  return { ok: true };
+});
+on('DELETE', '/api/sounds/:id', ({ me, args }) => {
+  const s = db.get('SELECT * FROM sounds WHERE id = ?', int(args[0])) || no(404, 'That sound is gone');
+  if (s.user !== me.id) admin(me);
+  db.run('DELETE FROM sounds WHERE id = ?', s.id);
+  forget(s.file);
+  tell({ t: 'sounds', sounds: sounds() });
+  return { ok: true };
+});
+
+// Calls
+on('POST', '/api/channels/:id/call', ({ me, args }) => {
+  const c = enter(me, args[0]);
+  if (c.kind === 'text') no(400, 'This channel is for text');
+  return { token: livekitToken(lkKey, lkSecret, { roomJoin: true, room: room(c.id), canPublish: true, canSubscribe: true, canPublishData: false }, { identity: String(me.id), name: me.name }) };
+});
+
+// Notifications
+on('POST', '/api/push', ({ me, body }) => {
+  let host; try { const u = new URL(body.endpoint); host = u.protocol === 'https:' && !u.port && u.hostname; } catch { /* handled below */ }
+  if (!host || !PUSH_HOSTS.test(host) || String(body.endpoint).length > 1000 || typeof body.keys?.p256dh !== 'string' || typeof body.keys?.auth !== 'string') no(400, 'This browser\'s notifications aren\'t supported');
+  db.run('INSERT INTO push VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET user = excluded.user, keys = excluded.keys', body.endpoint, me.id, JSON.stringify({ p256dh: body.keys.p256dh.slice(0, 200), auth: body.keys.auth.slice(0, 100) }));
+  return { ok: true };
+});
+on('DELETE', '/api/push', ({ me, body }) => { db.run('DELETE FROM push WHERE endpoint = ? AND user = ?', String(body.endpoint), me.id); return { ok: true }; });
+
+// ---------- Web server ----------
+const SAFE = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cross-origin-resource-policy': 'same-origin' };
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json', mp3: 'audio/mpeg' };
+const PUBLIC = path.join(HERE, 'public');
+const statics = new Map(fs.readdirSync(PUBLIC).filter(n => TYPES[n.split('.').pop()]).map(n => ['/' + n, n]));
+statics.set('/', 'index.html');
+const reply = (res, code, body, head = {}) => res.writeHead(code, { ...SAFE, 'content-type': 'application/json', 'cache-control': 'no-store', ...head }).end(JSON.stringify(body));
+
+async function readBody(req) {
+  let size = 0; const parts = [];
+  for await (const b of req) { if ((size += b.length) > 100_000) no(413, 'That is too much at once'); parts.push(b); }
+  if (!size) return {};
+  try { const o = JSON.parse(Buffer.concat(parts)); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return no(400, 'That made no sense'); }
+}
+// Another website can't make your browser act here: it can't send this header, and its address wouldn't match.
+const sameSite = req => { const o = req.headers.origin; if (!o) return true; try { return new URL(o).host === req.headers.host; } catch { return false; } };
+
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://x');
+  try {
+    if (url.pathname === '/health') return reply(res, 200, { ok: true });
+    if (/^\/rtc(\/|$)/.test(url.pathname)) { if (!sessionOf(req)) no(401, 'Sign in first'); return passOn(req, res); }
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      const file = statics.get(url.pathname);
+      if (file) {
+        const kind = file.split('.').pop();
+        let body = fs.readFileSync(path.join(PUBLIC, file));
+        if (/^(html|js|css|webmanifest)$/.test(kind) && !file.startsWith('livekit')) body = body.toString().replaceAll('{{v}}', encodeURIComponent(VERSION)).replaceAll('{{app}}', APP);
+        return res.writeHead(200, { ...SAFE, 'content-type': TYPES[kind], 'content-security-policy': CSP, 'permissions-policy': 'camera=(self), microphone=(self), display-capture=(self), geolocation=()', 'cache-control': url.searchParams.has('v') && VERSION !== 'dev' ? 'public, max-age=31536000, immutable' : 'no-cache' }).end(req.method === 'HEAD' ? undefined : body);
+      }
+    }
+    const me = sessionOf(req);
+    const f = /^\/files\/([\w-]{10,60})$/.exec(url.pathname);
+    if (f && /^(GET|HEAD)$/.test(req.method)) return download(req, res, me || no(401, 'Sign in first'), f[1]);
+    if (req.method !== 'GET' && (req.headers['x-blabrador'] !== '1' || !sameSite(req))) no(403, 'Not allowed');
+    if (url.pathname === '/api/files' && req.method === 'POST') return reply(res, 200, await upload(req, me || no(401, 'Sign in first'), url.searchParams));
+    for (const r of routes) {
+      const m = r.method === req.method && r.re.exec(url.pathname);
+      if (!m) continue;
+      if (!r.open && !me) no(401, 'Sign in first');
+      const { head, ...out } = await r.run({ req, me, args: m.slice(1), query: url.searchParams, body: req.method === 'GET' ? {} : await readBody(req) });
+      return reply(res, 200, out, head);
+    }
+    no(404, 'Not found');
+  } catch (e) {
+    if (!(e instanceof Oops) && e.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error(req.method, url.pathname, e);
+    if (!res.headersSent) reply(res, e instanceof Oops ? e.code : 500, { error: e instanceof Oops ? e.message : 'Something went wrong on the server' }, req.complete ? {} : { connection: 'close' });
+    else res.destroy();
+  }
+}
+
+// ---------- Passing calls on to LiveKit, so everything uses one address ----------
+function passOn(req, res) {
+  const { cookie, ...headers } = req.headers;
+  const out = http.request({ host: MEDIA.hostname, port: MEDIA.port, path: req.url, method: req.method, headers }, r => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+  out.on('error', () => res.headersSent ? res.destroy() : reply(res, 502, { error: 'The call server is not answering' }));
+  req.pipe(out);
+}
+function passUpgrade(req, socket, head) {
+  const { cookie, ...headers } = req.headers;
+  const out = http.request({ host: MEDIA.hostname, port: MEDIA.port, path: req.url, headers });
+  out.on('upgrade', (r, up, first) => {
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\n${Object.entries(r.headers).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`);
+    if (first.length) socket.write(first);
+    if (head.length) up.write(head);
+    up.pipe(socket).pipe(up);
+    const end = () => { up.destroy(); socket.destroy(); };
+    for (const s of [up, socket]) { s.on('error', end); s.on('close', end); s.setTimeout(0); s.setNoDelay(true); }
+  });
+  out.on('response', r => { socket.write(`HTTP/1.1 ${r.statusCode} ${r.statusMessage}\r\nconnection: close\r\n\r\n`); r.pipe(socket); });
+  out.on('error', () => socket.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\n\r\n'));
+  out.end();
+}
+
+const wss = new WebSocketServer({ noServer: true, maxPayload: 16_384 });
+function upgrade(req, socket, head) {
+  socket.on('error', () => socket.destroy());
+  const me = sessionOf(req), where = new URL(req.url, 'http://x').pathname;
+  if (!me || !sameSite(req)) return socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n');
+  if (/^\/rtc(\/|$)/.test(where)) return passUpgrade(req, socket, head);
+  if (where !== '/live') return socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n');
+  wss.handleUpgrade(req, socket, head, ws => connected(ws, me));
+}
+
+function connected(ws, me) {
+  const c = { ws, user: me, session: me.hash, voice: null, visible: false, alive: true };
+  const first = !online().includes(me.id);
+  conns.add(c);
+  send(c, {
+    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), online: online(), channels: channelsFor(me), unread: unread(me),
+    sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
+  });
+  if (first) tell({ t: 'online', online: online() });
+  ws.on('pong', () => { c.alive = true; });
+  ws.on('error', () => {});
+  ws.on('message', raw => { try { heard(c, JSON.parse(raw)); } catch (e) { if (!(e instanceof Oops) && !(e instanceof SyntaxError)) console.error('live message:', e); } });
+  ws.on('close', () => {
+    conns.delete(c);
+    if (c.voice) tellVoices();
+    if (!online().includes(me.id)) tell({ t: 'online', online: online() });
+  });
+}
+
+function heard(c, m) {
+  if (m.t === 'visible') c.visible = !!m.on;
+  else if (m.t === 'read') markRead(c.user.id, enter(c.user, m.channel).id, int(m.last));
+  else if (m.t === 'typing') {
+    if (typers.hit('u' + c.user.id)) return;
+    const ch = enter(c.user, m.channel);
+    tell({ t: 'typing', channel: ch.id, user: c.user.id }, x => x.user.id !== c.user.id && mayEnter(x.user, ch));
+  } else if (m.t === 'voice') {
+    const was = c.voice?.channel;
+    if (m.channel) {
+      const ch = enter(c.user, m.channel);
+      if (ch.kind === 'text') return;
+      if (was !== ch.id) for (const x of conns) if (x !== c && x.user.id === c.user.id && x.voice) { x.voice = null; send(x, { t: 'moved' }); }   // one call per person
+      const ring = ch.kind === 'dm' && was !== ch.id && ![...conns].some(x => x.voice?.channel === ch.id);
+      c.voice = { channel: ch.id, muted: !!m.muted, deaf: !!m.deaf, video: !!m.video, screen: !!m.screen };
+      if (ring && Date.now() - (c.rang || 0) > 5000) {
+        c.rang = Date.now();
+        const other = ch.a === c.user.id ? ch.b : ch.a;
+        tell({ t: 'ring', channel: ch.id, user: c.user.id }, x => x.user.id === other);
+        if (db.get('SELECT notify FROM users WHERE id = ? AND banned = 0', other)?.notify !== 'none') push(other, { title: `${c.user.name} is calling`, body: 'Tap to answer', channel: ch.id, tag: 'ring' + ch.id });
+      }
+    } else c.voice = null;
+    tellVoices();
+  } else if (m.t === 'bark') {
+    const s = c.voice && db.get('SELECT * FROM sounds WHERE id = ?', int(m.sound));
+    if (!s) return;
+    if (barks.hit('u' + c.user.id)) return send(c, { t: 'error', text: 'Easy, boy. Wait a few seconds.' });
+    tell({ t: 'bark', sound: s.id, user: c.user.id }, x => x.voice?.channel === c.voice.channel);
+  }
+}
+
+setInterval(() => { for (const c of conns) { if (!c.alive) c.ws.terminate(); else { c.alive = false; c.ws.ping(); } } }, 25_000).unref();
+function tidy() {
+  for (const f of db.all('SELECT id FROM files WHERE message IS NULL AND (used IS NULL OR used = ?) AND at < ?', 'message', Date.now() - DAY)) forget(f.id);
+  db.run('DELETE FROM sessions WHERE seen < ?', Date.now() - 60 * DAY);
+  db.run('DELETE FROM invites WHERE uses < 1 OR expires < ?', Date.now());
+}
+setInterval(tidy, DAY / 4).unref();
+
+/** A certificate for trying it at home. Browsers warn about it once, but then allow the microphone and camera. */
+function homeCertificate() {
+  const key = path.join(DATA, 'home.key'), crt = path.join(DATA, 'home.crt'), alt = `subjectAltName=DNS:localhost,IP:127.0.0.1${/^[\d.]+$/.test(ADDRESS) ? ',IP:' + ADDRESS : ''}`;
+  if (!fs.existsSync(crt)) execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '800', '-subj', `/CN=${APP}`, '-addext', alt, '-keyout', key, '-out', crt], { stdio: 'ignore' });
+  return { key: fs.readFileSync(key), cert: fs.readFileSync(crt) };
+}
+
+const [command, name] = process.argv.slice(2);
+if (command === 'reset') {
+  const u = db.get('SELECT * FROM users WHERE name = ?', name || '');
+  console.log(u ? `Open this to choose a new password for ${u.name} (works once, for a day):\n${link('', newInvite(null, 1, 1, { reset: u.id }))}` : 'No such person. Use: reset <name>');
+  process.exit(u ? 0 : 1);
+}
+tidy();
+const plain = http.createServer(handle).on('upgrade', upgrade).listen(PORT, () => {
+  console.log(`${APP} ${VERSION} on port ${PORT}`);
+  const home = TRIAL ? `https://${ADDRESS || 'localhost'}:${TRIAL}` : ADDRESS ? `http://${ADDRESS}:${PORT}` : '';
+  if (!db.get('SELECT 1 FROM users')) {
+    db.run('DELETE FROM invites WHERE setup = 1');
+    console.log(`\nOpen this to set it up. It works once, and makes you the owner:\n\n  ${link(home, newInvite(null, 1, 7, { setup: true }))}\n`);
+  }
+});
+plain.requestTimeout = 30 * 60_000;
+if (TRIAL) https.createServer(homeCertificate(), handle).on('upgrade', upgrade).listen(TRIAL, () => console.log(`Home trial on port ${TRIAL} (https)`));
+for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { for (const c of conns) c.ws.close(1001); db.close(); process.exit(0); });

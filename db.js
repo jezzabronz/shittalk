@@ -1,0 +1,58 @@
+import { DatabaseSync } from 'node:sqlite';
+
+export function openDb(path) {
+  const db = new DatabaseSync(path);
+  db.exec(`
+    PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, pass TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member', hue INTEGER NOT NULL DEFAULT 0, avatar TEXT, notify TEXT NOT NULL DEFAULT 'all',
+      banned INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (
+      hash TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, seen INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS invites (
+      code TEXT PRIMARY KEY, by INTEGER REFERENCES users ON DELETE CASCADE, uses INTEGER NOT NULL, expires INTEGER NOT NULL,
+      reset INTEGER REFERENCES users ON DELETE CASCADE, setup INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS channels (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0,
+      a INTEGER REFERENCES users ON DELETE CASCADE, b INTEGER REFERENCES users ON DELETE CASCADE, UNIQUE (a, b));
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE,
+      user INTEGER NOT NULL REFERENCES users, text TEXT NOT NULL, reply INTEGER, at INTEGER NOT NULL, edited INTEGER);
+    CREATE INDEX IF NOT EXISTS messages_channel ON messages (channel, id);
+    CREATE TABLE IF NOT EXISTS files (
+      id TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users, name TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL,
+      at INTEGER NOT NULL, message INTEGER REFERENCES messages ON DELETE SET NULL, used TEXT);
+    CREATE INDEX IF NOT EXISTS files_message ON files (message);
+    CREATE TABLE IF NOT EXISTS reactions (
+      message INTEGER NOT NULL REFERENCES messages ON DELETE CASCADE, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+      emoji TEXT NOT NULL, PRIMARY KEY (message, user, emoji));
+    CREATE TABLE IF NOT EXISTS reads (
+      user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE,
+      last INTEGER NOT NULL, PRIMARY KEY (user, channel));
+    CREATE TABLE IF NOT EXISTS sounds (
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL, emoji TEXT NOT NULL, file TEXT NOT NULL REFERENCES files, user INTEGER NOT NULL REFERENCES users);
+    CREATE TABLE IF NOT EXISTS push (
+      endpoint TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, keys TEXT NOT NULL);
+  `);
+  const cache = new Map();
+  const q = sql => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);
+  return {
+    get: (sql, ...a) => q(sql).get(...a),
+    all: (sql, ...a) => q(sql).all(...a),
+    run: (sql, ...a) => q(sql).run(...a),
+    setting(key, make) {
+      const row = this.get('SELECT value FROM settings WHERE key = ?', key);
+      if (row || !make) return row?.value;
+      const value = make();
+      this.run('INSERT INTO settings VALUES (?, ?)', key, value);
+      return value;
+    },
+    tx(work) {
+      db.exec('BEGIN IMMEDIATE');
+      try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; }
+    },
+    close: () => db.close(),
+  };
+}

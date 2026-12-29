@@ -1,0 +1,153 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { WebSocket } from 'ws';
+
+const PORT = 18110, base = `http://127.0.0.1:${PORT}`, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-'));
+let proc, out = '';
+const code = s => /join=([\w-]+)/.exec(s)[1];
+class Person {
+  async call(method, url, body, head = {}) {
+    const raw = body instanceof Uint8Array;
+    const r = await fetch(base + url, { method, headers: { 'x-blabrador': '1', cookie: this.cookie || '', ...head }, body: raw ? body : body && JSON.stringify(body) });
+    const set = r.headers.get('set-cookie'); if (set) { this.set = set; this.cookie = set.split(';')[0]; }
+    const text = await r.text(); let json = {}; try { json = JSON.parse(text); } catch { /* a file */ }
+    return { status: r.status, text, head: r.headers, ...json };
+  }
+  get = (u, h) => this.call('GET', u, undefined, h);
+  post = (u, b = {}, h) => this.call('POST', u, b, h);
+  live() {
+    this.got = [];
+    this.ws = new WebSocket(base.replace('http', 'ws') + '/live', { headers: { cookie: this.cookie } });
+    this.ws.on('message', d => this.got.push(JSON.parse(d)));
+    this.ws.on('close', c => { this.closed = c; });
+    this.ws.on('error', () => {});
+    return this.wait(m => m.t === 'ready');
+  }
+  async wait(match, ms = 2000) {
+    for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 10))) { const m = this.got.find(match); if (m) return m; }
+    throw new Error('nothing like that arrived: ' + match);
+  }
+  say = m => this.ws.send(JSON.stringify(m));
+}
+const owner = new Person(), ann = new Person(), bob = new Person(), nobody = new Person();
+const rest = (ms = 150) => new Promise(r => setTimeout(r, ms));
+let ids, text, voice;
+
+before(async () => {
+  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, LIVEKIT_URL: 'http://127.0.0.1:1', MAX_UPLOAD_MB: '1' } });
+  proc.stdout.on('data', d => { out += d; }); proc.stderr.on('data', d => { out += d; });
+  for (let i = 0; i < 200 && !/join=/.test(out); i++) await rest(25);
+  const first = code(out);
+  assert.equal((await owner.post('/api/join', { code: first, name: 'Rex', password: 'short' })).status, 400);
+  assert.equal((await owner.post('/api/join', { code: first, name: 'Rex', password: 'long enough 1' })).status, 200);
+  assert.equal((await nobody.post('/api/join', { code: first, name: 'Eve', password: 'long enough 1' })).status, 404);
+  const { code: c } = await owner.post('/api/invites', { uses: 2, days: 1 });
+  assert.equal((await ann.post('/api/join', { code: c, name: 'rex', password: 'long enough 2' })).status, 409);
+  await ann.post('/api/join', { code: c, name: 'Ann', password: 'long enough 2' });
+  await bob.post('/api/join', { code: c, name: 'Bob', password: 'long enough 3' });
+  assert.equal((await nobody.post('/api/join', { code: c, name: 'Eve', password: 'long enough 1' })).status, 404, 'used up');
+  const r = await owner.live(); await ann.live(); await bob.live();
+  ids = Object.fromEntries((await bob.wait(m => m.t === 'ready')).users.map(u => [u.name, u.id]));
+  text = r.channels.find(c => c.kind === 'text').id; voice = r.channels.find(c => c.kind === 'voice').id;
+  assert.equal(r.sounds.length, 5);
+});
+after(() => { proc.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+test('nothing works without signing in', async () => {
+  for (const [m, u] of [['GET', '/api/hello'], ['GET', `/api/channels/${text}/messages`], ['POST', `/api/channels/${text}/messages`], ['POST', '/api/files?name=x'], ['GET', '/files/aaaaaaaaaaaaaaaa'], ['GET', '/rtc/validate'], ['POST', `/api/channels/${voice}/call`]]) assert.equal((await nobody.call(m, u, m === 'POST' ? {} : undefined)).status, 401, u);
+  const ws = new WebSocket(base.replace('http', 'ws') + '/live'); assert.match((await new Promise(r => ws.on('error', r))).message, /401/);
+  for (const bad of ['/server.js', '/../server.js', '/..%2fserver.js', '/data/blabrador.db']) assert.notEqual((await nobody.get(bad)).status, 200, bad);
+});
+test('another website can\'t act for you', async () => {
+  assert.equal((await ann.post('/api/dm', { user: ids.Bob }, { 'x-blabrador': '' })).status, 403);
+  assert.equal((await ann.post('/api/dm', { user: ids.Bob }, { origin: 'https://evil.example' })).status, 403);
+  const ws = new WebSocket(base.replace('http', 'ws') + '/live', { headers: { cookie: ann.cookie, origin: 'https://evil.example' } }); assert.match((await new Promise(r => ws.on('error', r))).message, /401/);
+  assert.match(ann.set, /HttpOnly; SameSite=Strict/);
+  const page = await nobody.get('/'); assert.match(page.head.get('content-security-policy'), /script-src 'self';/); assert.doesNotMatch(page.text, /\{\{/);
+});
+test('chat: send, reply, react, edit, delete, unread', async () => {
+  const { message: m } = await ann.post(`/api/channels/${text}/messages`, { text: ' <b>hi</b> @Bob ' });
+  assert.equal(m.text, '<b>hi</b> @Bob'); await bob.wait(x => x.t === 'message' && x.message.id === m.id);
+  const { message: r } = await bob.post(`/api/channels/${text}/messages`, { text: 'yo', reply: m.id }); assert.equal(r.reply.user, ids.Ann);
+  assert.equal((await bob.post(`/api/messages/${m.id}/react`, { emoji: '🐶' })).status, 200);
+  assert.deepEqual((await ann.wait(x => x.t === 'changed')).message.reactions, { '🐶': [ids.Bob] });
+  assert.equal((await bob.post(`/api/messages/${m.id}/react`, { emoji: '<b>' })).status, 400);
+  assert.equal((await bob.call('PATCH', `/api/messages/${m.id}`, { text: 'mine now' })).status, 403);
+  assert.equal((await bob.call('DELETE', `/api/messages/${m.id}`)).status, 403);
+  assert.equal((await ann.call('PATCH', `/api/messages/${m.id}`, { text: 'hello' })).status, 200);
+  const ready = async p => { p.ws.close(); await rest(50); return p.live(); };
+  assert.equal((await ready(owner)).unread[text], 2); owner.say({ t: 'read', channel: text, last: r.id }); await rest();
+  assert.equal((await ready(owner)).unread[text], undefined);
+  assert.equal((await owner.call('DELETE', `/api/messages/${m.id}`)).status, 200, 'an admin can');
+  assert.equal((await ann.get(`/api/channels/${text}/messages`)).messages.find(x => x.id === r.id).reply.id, 0);
+});
+test('private chats stay private', async () => {
+  const { id } = await ann.post('/api/dm', { user: ids.Bob });
+  assert.equal((await bob.post('/api/dm', { user: ids.Ann })).id, id);
+  const f = await ann.call('POST', '/api/files?name=secret.png', new Uint8Array(20).fill(1), { 'content-type': 'image/png' });
+  assert.equal((await owner.get('/files/' + f.id)).status, 404, 'not sent yet');
+  const { message: m } = await ann.post(`/api/channels/${id}/messages`, { text: 'psst', files: [f.id] });
+  await bob.wait(x => x.message?.id === m.id); assert.equal((await bob.get('/files/' + f.id)).status, 200);
+  for (const [w, u, b] of [['GET', `/api/channels/${id}/messages`], ['POST', `/api/channels/${id}/messages`, { text: 'x' }], ['POST', `/api/channels/${id}/call`, {}], ['POST', `/api/messages/${m.id}/react`, { emoji: '👀' }], ['DELETE', `/api/messages/${m.id}`], ['GET', '/files/' + f.id]]) assert.equal((await owner.call(w, u, b)).status, 404, w + u);
+  ann.say({ t: 'typing', channel: id }); ann.say({ t: 'voice', channel: id }); await bob.wait(x => x.t === 'ring'); await rest();
+  assert.ok(!owner.got.some(x => x.message?.id === m.id || x.t === 'ring' || x.t === 'typing' && x.channel === id || x.t === 'voice' && x.voices.some(v => v.channel === id)));
+  owner.say({ t: 'voice', channel: id }); await rest(); assert.ok(!bob.got.some(x => x.t === 'voice' && x.voices.some(v => v.user === ids.Rex)));
+  ann.say({ t: 'voice', channel: null });
+});
+test('files: type, size, ranges and clean-up', async () => {
+  const put = (n, type, body = new Uint8Array(100).fill(7)) => bob.call('POST', `/api/files?name=${encodeURIComponent(n)}`, body, { 'content-type': type });
+  const html = await put('../../x.html', 'text/html'); await bob.post(`/api/channels/${text}/messages`, { text: '', files: [html.id] });
+  const got = await ann.get('/files/' + html.id); assert.equal(got.head.get('content-type'), 'application/octet-stream'); assert.match(got.head.get('content-disposition'), /^attachment/); assert.match(got.head.get('content-security-policy'), /sandbox/);
+  assert.equal((await put('a.svg', 'image/svg+xml')).type, 'application/octet-stream');
+  assert.equal((await put('big', 'image/png', new Uint8Array(1048577))).status, 413); assert.equal((await put('none', 'image/png', new Uint8Array(0))).status, 400);
+  const part = await ann.get('/files/' + html.id, { range: 'bytes=10-19' }); assert.equal(part.status, 206); assert.equal(part.head.get('content-range'), 'bytes 10-19/100'); assert.equal(part.text.length, 10);
+  assert.equal((await ann.get('/files/' + html.id, { range: 'bytes=200-' })).status, 416);
+  assert.equal((await ann.post(`/api/channels/${text}/messages`, { text: 'mine?', files: [html.id] })).status, 400, 'not her file');
+  const m = (await bob.get(`/api/channels/${text}/messages`)).messages.at(-1); await bob.call('DELETE', `/api/messages/${m.id}`); await rest(50);
+  assert.equal((await ann.get('/files/' + html.id)).status, 404); assert.ok(!fs.existsSync(path.join(dir, 'files', html.id)));
+});
+test('members can\'t do admin things, and admins can\'t touch the owner', async () => {
+  for (const [w, u, b] of [['GET', '/api/invites'], ['POST', '/api/invites', {}], ['POST', '/api/channels', { name: 'x' }], ['DELETE', `/api/channels/${text}`], ['PATCH', '/api/place', { name: 'x' }], ['POST', `/api/users/${ids.Bob}/ban`, {}], ['POST', `/api/users/${ids.Ann}/role`, { role: 'admin' }]]) assert.equal((await ann.call(w, u, b)).status, 403, u);
+  await owner.post(`/api/users/${ids.Ann}/role`, { role: 'admin' });
+  assert.equal((await ann.post('/api/channels', { name: 'walks', kind: 'text' })).status, 200);
+  for (const what of ['ban', 'kick', 'reset', 'role']) assert.equal((await ann.post(`/api/users/${ids.Rex}/${what}`)).status, 403, what);
+  assert.equal((await ann.post(`/api/users/${ids.Bob}/role`, { role: 'admin' })).status, 403);
+});
+test('calls: only for voice channels, one per person, with sounds', async () => {
+  assert.equal((await ann.post(`/api/channels/${text}/call`)).status, 400);
+  const { token } = await ann.post(`/api/channels/${voice}/call`), c = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'));
+  assert.deepEqual([c.sub, c.video.room, c.video.roomJoin, c.video.roomAdmin], [String(ids.Ann), 'ch-' + voice, true, undefined]);
+  const ann2 = new Person(); ann2.cookie = ann.cookie; const { sounds } = await ann2.live();
+  ann.say({ t: 'voice', channel: voice }); bob.say({ t: 'voice', channel: voice, muted: true }); await owner.wait(x => x.t === 'voice' && x.voices.filter(v => v.channel === voice).length === 2);
+  ann2.say({ t: 'voice', channel: voice }); await ann.wait(x => x.t === 'moved');
+  ann2.say({ t: 'bark', sound: sounds[0].id }); await bob.wait(x => x.t === 'bark' && x.user === ids.Ann); assert.ok(!owner.got.some(x => x.t === 'bark'), 'not in the call');
+  for (let i = 0; i < 12; i++) ann2.say({ t: 'bark', sound: sounds[0].id }); await ann2.wait(x => x.t === 'error');
+  ann2.ws.close(); await owner.wait(x => x.t === 'voice' && x.voices.length === 1);
+});
+test('notifications only go to real push services', async () => {
+  const keys = { p256dh: 'x', auth: 'y' };
+  for (const endpoint of ['http://fcm.googleapis.com/x', 'https://10.1.1.1/x', 'https://fcm.googleapis.com.evil.example/x', 'https://fcm.googleapis.com:99/x', 'nope']) assert.equal((await bob.post('/api/push', { endpoint, keys })).status, 400, endpoint);
+  assert.equal((await bob.post('/api/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys })).status, 200);
+});
+test('new password link, kick and ban', async () => {
+  const { code: c } = await owner.post(`/api/users/${ids.Bob}/reset`); assert.equal((await nobody.get('/api/invite/' + c)).reset, 'Bob');
+  assert.ok(!(await owner.get('/api/invites')).invites.some(i => i.code === c));
+  const bob2 = new Person(); assert.equal((await bob2.post('/api/join', { code: c, password: 'brand new pass' })).status, 200); await rest();
+  assert.equal((await bob.get('/api/hello')).status, 401, 'old sessions end'); assert.equal(bob.closed, 4001);
+  await bob2.live(); await owner.post(`/api/users/${ids.Bob}/kick`); await rest(); assert.equal(bob2.closed, 4001); assert.equal((await bob2.get('/api/hello')).status, 401);
+  assert.equal((await bob2.post('/api/login', { name: 'bob', password: 'brand new pass' })).status, 200);
+  await owner.post(`/api/users/${ids.Bob}/ban`); assert.equal((await bob2.get('/api/hello')).status, 401);
+  assert.equal((await bob2.post('/api/login', { name: 'Bob', password: 'brand new pass' })).status, 403);
+});
+test('guessing passwords and flooding get stopped', async () => {
+  let last; for (let i = 0; i < 9; i++) last = await nobody.post('/api/login', { name: 'Rex', password: 'wrong' + i }); assert.equal(last.status, 429);
+  const all = await Promise.all(Array.from({ length: 16 }, () => ann.post(`/api/channels/${text}/messages`, { text: 'spam' }))); assert.ok(all.some(r => r.status === 429));
+});
+test('secrets are not readable by others, and nothing crashed', () => {
+  assert.equal(fs.statSync(path.join(dir, 'blabrador.db')).mode & 0o77, 0); assert.equal(fs.statSync(path.join(dir, 'livekit', 'livekit.yaml')).mode & 0o77, 0);
+  assert.doesNotMatch(out, /Error|at \w+ \(/, out); assert.equal(proc.exitCode, null);
+});

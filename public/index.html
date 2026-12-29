@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>{{app}}</title>
+<meta name="theme-color" content="#17181b">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg?v={{v}}">
+<link rel="apple-touch-icon" href="/icon-apple.png?v={{v}}">
+<link rel="stylesheet" href="/app.css?v={{v}}">
+<script src="/coat.js?v={{v}}"></script>
+</head>
+<body>
+<div id="gate" hidden></div>
+<div id="app" hidden>
+  <nav id="side" aria-label="Channels">
+    <header><img src="/icon.svg?v={{v}}" alt=""><strong id="place"></strong><button class="ghost" id="invite" hidden></button></header>
+    <div id="lists"></div>
+    <footer id="mebar"></footer>
+  </nav>
+  <main id="main">
+    <div id="tips"></div>
+    <header id="top"></header>
+    <button id="callbar" hidden></button>
+    <div id="room">
+      <section id="stage" aria-label="Call" hidden><div id="tiles"></div><div id="controls"></div></section>
+      <section id="chat" aria-label="Messages">
+        <div id="log" tabindex="0"></div>
+        <div id="typing" role="status"></div>
+        <form id="composer"></form>
+      </section>
+    </div>
+  </main>
+  <aside id="people" aria-label="People"></aside>
+</div>
+<div id="toasts" role="status"></div>
+<div id="ears" hidden></div>
+<script src="/livekit.js?v={{v}}" defer></script>
+<script type="module" src="/app.js?v={{v}}"></script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+services:
+  blabrador:
+    image: ghcr.io/jezzabronz/blabrador:latest
+    container_name: blabrador
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8110}:8110"               # your reverse proxy points here
+      - "${TRIAL_PORT:-8111}:8111"         # https for trying it at home
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # to reach the call server
+    environment: &settings
+      SERVER_ADDRESS: ${SERVER_ADDRESS:?set SERVER_ADDRESS in .env}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      INTERNET: ${INTERNET:-0}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+      TRIAL_HTTPS_PORT: 8111
+    volumes:
+      - ./data:/data
+
+  calls:
+    image: livekit/livekit-server:v1.14.1
+    container_name: blabrador-calls
+    restart: unless-stopped
+    network_mode: host                     # uses ports 7880, 7881 (TCP) and 7882 (UDP)
+    command: --config /config/livekit.yaml
+    environment: *settings                 # so it restarts when a setting changes
+    volumes:
+      - ./data/livekit:/config:ro
+    depends_on:
+      blabrador:
+        condition: service_healthy         # the settings file is written when it starts
