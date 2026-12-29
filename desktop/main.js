@@ -1,8 +1,6 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, shell, session, desktopCapturer, screen, nativeImage } = require('electron');
 const fs = require('node:fs'), path = require('node:path'), { pathToFileURL } = require('node:url');
 
-// Chrome keeps this off on Windows, which leaves one common kind of H.264 to the processor. Use the graphics card for it.
-app.commandLine.appendSwitch('enable-features', 'PlatformH264CbpEncoding');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.setAppUserModelId('nz.shittalk.desktop');
 if (process.env.SHITTALK_DATA) app.setPath('userData', process.env.SHITTALK_DATA);

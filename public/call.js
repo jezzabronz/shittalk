@@ -165,7 +165,7 @@ export function makeCall({ api, changed, toast, live }) {
     const h264 = all.filter(c => /h264/i.test(c.mimeType));
     return h264.length && (k.hint === 'motion' || h264.some(usable)) ? 'h264' : 'vp8';
   }
-  const usable = c => /h264/i.test(c.mimeType) && /packetization-mode=1/.test(c.sdpFmtpLine) && !/profile-level-id=64/.test(c.sdpFmtpLine) && hardware.has(line(c));   // the call server doesn't take 64
+  const usable = c => /h264/i.test(c.mimeType) && /packetization-mode=1/.test(c.sdpFmtpLine) && !/profile-level-id=(64|42e0)/i.test(c.sdpFmtpLine) && hardware.has(line(c));   // the call server doesn't take 64, and Chrome won't make 42e0 on Nvidia cards
   // The browser sends the first H.264 flavour both sides accept, so put one the graphics card can make first.
   const P = window.RTCPeerConnection?.prototype, addTransceiver = P?.addTransceiver;
   if (addTransceiver) P.addTransceiver = function (what, options) {
@@ -196,10 +196,22 @@ export function makeCall({ api, changed, toast, live }) {
           degradationPreference: k.hint === 'text' ? 'maintain-resolution' : 'maintain-framerate',
           audioPreset: LK.AudioPresets.musicHighQualityStereo, dtx: false,
         });
+        await even();
       }
     } catch (e) { trouble(e, 'screen'); }
     sync();
   };
+  // Graphics cards refuse pictures with an odd width or height, which windows often have. Shrink those by a hair.
+  const even = async () => {
+    const t = call.room?.localParticipant.getTrackPublication(LK.Track.Source.ScreenShare)?.track, { width: w, height: h } = t?.mediaStreamTrack.getSettings() || {}, p = t?.sender?.getParameters();
+    if (!w || !h || p?.encodings?.length !== 1) return;
+    const fits = v => v % 2 < .5;   // even whether the browser rounds or cuts
+    let by = 1; while (by < 1.1 && !(fits(w / by) && fits(h / by))) by += .0001;
+    if (by >= 1.1 || Math.abs((p.encodings[0].scaleResolutionDownBy || 1) - by) < .0001) return;
+    p.encodings[0].scaleResolutionDownBy = by; await t.sender.setParameters(p).catch(e => console.warn('Could not even out the size', e));
+  };
+  setInterval(() => call.screen && even(), 1000);
+
   /** How your own screen share is really going out. */
   let before;
   call.shareStats = async () => {
@@ -213,7 +225,7 @@ export function makeCall({ api, changed, toast, live }) {
       mbps: was && out.timestamp > was.timestamp ? (out.bytesSent - was.bytesSent) * 8 / (out.timestamp - was.timestamp) / 1000 : null,
       hardware: out.powerEfficientEncoder, by: out.encoderImplementation, codec: codec?.mimeType?.slice(6), flavour: codec?.sdpFmtpLine?.match(/profile-level-id=(\w+)/)?.[1], held: out.qualityLimitationReason,
       lost: back?.fractionLost, delay: back?.roundTripTime ?? way?.currentRoundTripTime, room: way?.availableOutgoingBitrate / 1e6 || null, protocol: near?.relayProtocol || near?.protocol, home: far?.address ? /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(far.address) : null,
-      can: [...new Set([...hardware].map(x => (x.slice(6, x.indexOf(';')) + ' ' + (x.match(/profile-level-id=(\w+)/)?.[1] || '')).trim().toUpperCase()))],
+      can: [...new Set([...hardware].filter(x => !/=42e0/i.test(x)).map(x => (x.slice(6, x.indexOf(';')) + ' ' + (x.match(/profile-level-id=(\w+)/)?.[1] || '')).trim().toUpperCase()))],
     };
   };
   call.facing = async () => { const t = call.room?.localParticipant.getTrackPublication(LK.Track.Source.Camera)?.track; if (t) { call.back = !call.back; try { await t.restartTrack({ facingMode: call.back ? 'environment' : 'user' }); } catch (e) { trouble(e, 'camera'); } changed(); } };
