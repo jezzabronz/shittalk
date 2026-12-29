@@ -68,7 +68,9 @@ function gate() {
 const S = { users: new Map(), online: new Set(), channels: [], unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
-const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { drawTop(); drawStage(); drawMe(); } } });
+const desktop = window.desktop;   // only there in the Windows app
+const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { drawTop(); drawStage(); drawMe(); tellDesktop(); } } });
+let told; const tellDesktop = () => { if (!desktop) return; const now = { on: call.state === 'on', muted: call.muted, deaf: call.deaf }; if (JSON.stringify(now) !== told) { told = JSON.stringify(now); desktop.state(now); } };
 const user = id => S.users.get(id) || { id, name: 'Someone', hue: 0, role: 'member' };
 const chan = id => S.channels.find(c => c.id === id);
 const mate = c => user(c.with.find(x => x !== S.me.id));
@@ -107,8 +109,8 @@ const heard = {
   message({ message: m }) {
     const log = S.logs.get(m.channel); if (log && !log.list.some(x => x.id === m.id)) log.list.push(m);
     const typed = m.channel + ':' + m.user; clearTimeout(S.typing.get(typed)); S.typing.delete(typed); drawTyping();
-    const looking = m.channel === S.here && !document.hidden && $('#main').offsetParent;
-    if (m.user !== S.me.id) { if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!looking && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) call.blip(740, 990); }
+    const looking = m.channel === S.here && !document.hidden && (!desktop || document.hasFocus()) && $('#main').offsetParent;
+    if (m.user !== S.me.id) { if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!looking && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { call.blip(740, 990); const c = chan(m.channel); desktop?.popup({ title: user(m.user).name + (c && c.kind !== 'dm' ? ` in ${title(c)}` : ''), text: m.text || 'Sent a file', channel: m.channel }); } }
     if (m.channel === S.here) drawLog(m.user === S.me.id ? 'end' : 'keep');
     drawLists();
   },
@@ -122,7 +124,7 @@ const heard = {
   sounds(m) { S.sounds = m.sounds; document.querySelector('dialog.honks')?.redraw(); },
   place(m) { S.place = m.name; drawLists(); },
   honk(m) { const s = S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(s.file); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
-  ring(m) { if (call.channel === m.channel) return; const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; call.blip(660, 880, 660, 880); },
+  ring(m) { if (call.channel === m.channel) return; desktop?.popup({ title: `${user(m.user).name} is calling`, text: 'Click to open the chat and answer.', channel: m.channel }); const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; call.blip(660, 880, 660, 880); },
   moved() { if (call.state !== 'off') call.leave(); },
   error(m) { toast(m.text); },
   out(m) { dead = true; if (call.state !== 'off') call.leave(); S.me = null; gate(); toast(m.why); },
@@ -444,6 +446,32 @@ setInterval(async () => {
   line.textContent = brief(s) + (s.held === 'cpu' ? '. Struggling' : s.lost > .03 ? '. Poor connection' : '');
 }, 2000);
 
+// ---------- Windows app ----------
+const hotkeys = JSON.parse(localStorage.getItem('hotkeys') || '{}');
+async function useKeys() {
+  if (!desktop) return; const p = call.prefs;
+  const bad = await desktop.keys({ ...hotkeys, ...(p.ptt && p.pttCode && { hold: { code: p.pttCode } }) });
+  if (bad?.length) toast('That key can\'t be used outside this window. Try another.');
+}
+if (desktop) {
+  desktop.onKey((what, on) => { if (what === 'hold') call.heldAnywhere(on); else if (call.state === 'on') { if (what === 'mute') call.mute(); else if (what === 'deafen') call.deafen(); } });
+  desktop.onOpen(id => chan(id) && open(id)); useKeys();
+}
+/** Waits for a key, or a side button of the mouse, and hands it over. Escape cancels. */
+function nextKey(button, done) {
+  button.textContent = 'Press a key'; const stop = new AbortController(), how = { capture: true, signal: stop.signal };
+  const got = (e, k) => { e.preventDefault(); e.stopPropagation(); stop.abort(); done(k); };
+  addEventListener('keydown', e => { if (e.key === 'Escape') return got(e, null); if (/^(Control|Shift|Alt|Meta)/.test(e.code)) return e.preventDefault(); const mods = { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey }; got(e, { code: e.code, ...mods, label: [mods.ctrl && 'Ctrl', mods.alt && 'Alt', mods.shift && 'Shift', e.code.replace(/^(Key|Digit)/, '')].filter(Boolean).join(' + ') }); }, how);
+  addEventListener('keyup', e => { if (/^(Control|Shift|Alt)/.test(e.code)) got(e, { code: e.code, label: e.code.replace(/(Left|Right)$/, ' ($1)').toLowerCase() }); }, how);
+  if (desktop) addEventListener('mousedown', e => { if (e.button >= 3) got(e, { code: 'Mouse' + (e.button + 1), label: 'mouse button ' + (e.button + 1) }); }, how);
+}
+function desktopSettings(d) {
+  if (!desktop) return [];
+  const row = (what, label) => h('label', null, label, h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, k => { if (k) { hotkeys[what] = k; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); } d().redraw(); }) }, hotkeys[what]?.label || 'Off. Click to choose a key'), hotkeys[what] && h('button.btn', { style: { 'margin-top': '6px' }, onclick: () => { delete hotkeys[what]; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); d().redraw(); } }, 'Turn off')));
+  const tick = (key, label) => { const box = h('input', { type: 'checkbox', style: { width: 'auto' }, onchange: () => desktop.settings({ [key]: box.checked }) }); desktop.settings().then(s => { box.checked = s[key]; }); return h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, box, label); };
+  return [h('h3', null, 'Windows app'), row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows')];
+}
+
 // ---------- Settings ----------
 async function settings() {
   const me = body => attempt(async () => { await api('PATCH', '/me', body); return true; });
@@ -478,8 +506,9 @@ async function settings() {
       !devices.some(x => x.label) && navigator.mediaDevices && h('button.btn', { onclick: async () => { try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); devices = await navigator.mediaDevices.enumerateDevices(); d.redraw(); } catch { toast('Your browser is blocking the microphone, or there isn\'t one'); } } }, 'Choose microphone and camera'),
       h('label', null, 'Background noise', h('select', { onchange: e => { call.set('noise', e.target.value); d.redraw(); } }, [['strong', 'Remove as much as possible'], ['standard', 'Remove a little'], ['off', 'Leave it in, for music']].map(([v, t]) => h('option', { value: v, selected: (call.prefs.noise || 'strong') === v }, t))), h('span.hint', null, 'If others hear themselves when you are in a call, your microphone is picking up your speakers. Wear headphones.')),
       (call.prefs.noise || 'strong') !== 'off' && h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, h('input', { type: 'checkbox', checked: call.prefs.boost !== false, style: { width: 'auto' }, onchange: e => call.set('boost', e.target.checked) }), 'Turn my voice up when it\'s quiet (also turns up anything leaking in)'),
-      !touch && h('label', null, 'Push to talk', h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => { e.target.textContent = 'Press a key'; addEventListener('keydown', k => { k.preventDefault(); k.stopPropagation(); if (k.key !== 'Escape') { call.prefs.pttCode = k.code; call.set('ptt', k.key === ' ' ? 'Space' : k.key); } d.redraw(); }, { once: true, capture: true }); } }, call.prefs.ptt ? `Hold ${call.prefs.ptt}` : 'Off. Click to choose a key'), call.prefs.ptt && h('button.btn', { style: { 'margin-top': '6px' }, onclick: () => { call.set('ptt', ''); d.redraw(); } }, 'Turn off')), h('span.hint', null, 'Only works while this window is in front. Browsers don\'t allow more.')),
-      h('h3', null, 'Notifications'), h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) S.me.notify = e.target.value; } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.'),
+      !touch && h('label', null, 'Push to talk', h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, async k => { if (k) { call.prefs.pttCode = k.code; await call.set('ptt', /^(Key|Digit)/.test(k.code) ? k.code.slice(-1) : k.label.split(' + ').pop()); useKeys(); } d.redraw(); }) }, call.prefs.ptt ? `Hold ${call.prefs.ptt}` : 'Off. Click to choose a key'), call.prefs.ptt && h('button.btn', { style: { 'margin-top': '6px' }, onclick: async () => { await call.set('ptt', ''); useKeys(); d.redraw(); } }, 'Turn off')), h('span.hint', null, desktop ? 'Works everywhere, even in a game.' : 'Only works while this window is in front. Browsers don\'t allow more.')),
+      ...desktopSettings(() => d),
+      h('h3', null, 'Notifications'), h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) S.me.notify = e.target.value; } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), desktop ? null : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.'),
       !installed() && [h('h3', null, 'App'), h('button.btn', { onclick: () => install() }, icon('download'), 'Install {{app}}')],
       h('h3', null, 'Password'), h('form', { style: { display: 'grid', gap: '12px' }, onsubmit: async e => { e.preventDefault(); const f = e.target; if (await me({ old: f.old.value, password: f.fresh.value })) { f.reset(); toast('Password changed. Your other devices were signed out.'); } } }, h('input', { type: 'text', autocomplete: 'username', value: S.me.name, hidden: true, readOnly: true }), h('label', null, 'Current password', h('input', { name: 'old', type: 'password', required: true, autocomplete: 'current-password' })), h('label', null, 'New password', h('input', { name: 'fresh', type: 'password', required: true, minLength: 10, autocomplete: 'new-password' })), h('button.btn', null, 'Change password')),
       isAdmin() && [h('h3', null, 'This place'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]],
@@ -491,7 +520,7 @@ async function settings() {
 async function square(file) { const img = await createImageBitmap(file), n = Math.min(img.width, img.height), c = Object.assign(document.createElement('canvas'), { width: 256, height: 256 }), g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 256, 256); g.drawImage(img, (img.width - n) / 2, (img.height - n) / 2, n, n, 0, 0, 256, 256); return new Promise(ok => c.toBlob(ok, 'image/jpeg', .88)); }
 
 // ---------- Installing and notifications ----------
-const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const installed = () => !!desktop || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
 let offer, sw;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); offer = e; tips(); });
@@ -502,7 +531,7 @@ async function install() {
   sheet('Install {{app}}', () => [h('p', null, 'It gets its own icon and window, and can show notifications.'), h('ol', { style: { margin: '0', 'padding-left': '22px', display: 'grid', gap: '8px' } }, steps.map(s => h('li', null, s)))]);
 }
 const later = what => localStorage.setItem('later-' + what, Date.now() + 14 * 864e5), wait = what => +localStorage.getItem('later-' + what) > Date.now();
-const canPush = () => !!sw && 'PushManager' in window && 'Notification' in window;
+const canPush = () => !desktop && !!sw && 'PushManager' in window && 'Notification' in window;
 const pushOn = () => canPush() && Notification.permission === 'granted' && S.pushed;
 const bytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 async function subscribe() { try { const p = sw.pushManager; let s = await p.getSubscription(); if (s && !same(s.options.applicationServerKey, bytes(S.pushKey))) { await s.unsubscribe(); s = null; } s ||= await p.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(S.pushKey) }); await api('POST', '/push', s.toJSON()); S.pushed = true; } catch (e) { console.error(e); S.pushed = false; } return S.pushed; }

@@ -1,0 +1,21 @@
+{
+  "name": "shittalk-desktop",
+  "productName": "Shittalk",
+  "version": "0.1.0",
+  "description": "Sh!ttalk for Windows",
+  "author": "jezzabronz",
+  "license": "MIT",
+  "private": true,
+  "main": "main.js",
+  "scripts": { "start": "electron .", "build": "electron-builder --win --x64 --publish never" },
+  "dependencies": { "uiohook-napi": "1.5.5" },
+  "devDependencies": { "electron": "45.8.2", "electron-builder": "26.18.0" },
+  "build": {
+    "appId": "nz.shittalk.desktop",
+    "files": ["*.js", "*.html", "*.css", "icon.png", "node_modules/uiohook-napi/prebuilds/win32-x64/**", "!node_modules/uiohook-napi/{src,libuiohook,build}/**", "!node_modules/uiohook-napi/prebuilds/!(win32-x64)/**"],
+    "asarUnpack": ["**/*.node"],
+    "npmRebuild": false,
+    "win": { "target": "nsis", "icon": "icon.png" },
+    "nsis": { "oneClick": true, "perMachine": false, "artifactName": "Shittalk-Setup-${version}.${ext}", "shortcutName": "Shittalk", "deleteAppDataOnUninstall": false }
+  }
+}

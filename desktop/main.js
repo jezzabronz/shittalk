@@ -1,0 +1,124 @@
+const { app, BrowserWindow, Tray, Menu, ipcMain, shell, session, desktopCapturer, screen, nativeImage } = require('electron');
+const fs = require('node:fs'), path = require('node:path'), { pathToFileURL } = require('node:url');
+
+// Chrome keeps this off on Windows, which leaves one common kind of H.264 to the processor. Use the graphics card for it.
+app.commandLine.appendSwitch('enable-features', 'PlatformH264CbpEncoding');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.setAppUserModelId('nz.shittalk.desktop');
+if (process.env.SHITTALK_DATA) app.setPath('userData', process.env.SHITTALK_DATA);
+if (!app.requestSingleInstanceLock()) app.quit();
+
+const WINDOWS = process.platform === 'win32', HOME = pathToFileURL(__dirname).href + '/', FILE = path.join(app.getPath('userData'), 'settings.json');
+let settings = { server: '', popups: true, sound: true };
+try { settings = { ...settings, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; } catch { /* first start */ }
+const save = change => { Object.assign(settings, change); fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(settings, null, 2)); };
+
+let win, tray, popup, quitting = false, told = false, call = {};
+const icon = nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
+const web = (preload = 'preload.js') => ({ preload: path.join(__dirname, preload), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true });
+const origin = u => { try { return new URL(u).origin; } catch { return ''; } };
+const local = u => !!u?.startsWith(HOME);
+const ours = u => !!settings.server && origin(u) === settings.server;
+// Only the chosen server's own page, or our own screens, may ask for anything.
+const from = (e, test) => e.senderFrame && e.senderFrame === e.sender.mainFrame && test(e.senderFrame.url);
+const on = (name, test, go) => ipcMain.handle(name, (e, ...a) => { if (!from(e, test)) throw new Error('Not allowed'); return go(...a); });
+const tell = (...a) => { if (win && ours(win.webContents.getURL())) win.webContents.send(...a); };
+const keys = require('./keys')((what, state) => tell('key', what, state));
+
+function show() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+function screenPage(problem) { win.loadFile('setup.html', { query: { server: settings.server, ...(problem && { problem }) } }); }
+function visit(hash = '') { win.loadURL(settings.server + '/' + hash).catch(() => {}); }
+
+function open() {
+  win = new BrowserWindow({ width: 1280, height: 820, minWidth: 380, minHeight: 480, title: 'Sh!ttalk', icon, backgroundColor: '#17181b', show: false, autoHideMenuBar: true, webPreferences: web() });
+  win.removeMenu();
+  const w = win.webContents;
+  win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
+  win.on('close', e => { if (quitting) return; e.preventDefault(); win.hide(); if (!told && settings.popups) { told = true; pop({ title: 'Still running', text: 'Sh!ttalk is by the clock. Right-click it to quit.' }); } });
+  w.on('will-navigate', (e, url) => { if (!ours(url)) { e.preventDefault(); outside(url); } });
+  w.setWindowOpenHandler(({ url }) => { if (ours(url)) w.downloadURL(url); else outside(url); return { action: 'deny' }; });
+  w.on('did-fail-load', (e, code, text, url, main) => { if (main && code !== -3 && !local(url)) screenPage('Can\'t reach ' + settings.server.replace('https://', '') + ' right now.'); });
+  w.on('before-input-event', (e, k) => { if (k.type !== 'keyDown') return; if (k.key === 'F5' || k.control && k.key.toLowerCase() === 'r') { e.preventDefault(); w.reload(); } else if (k.key === 'F11') win.setFullScreen(!win.isFullScreen()); else if (k.control && k.shift && k.key.toLowerCase() === 'i') w.toggleDevTools(); });
+  w.on('did-navigate', () => { keys.set({}); call = {}; menu(); });
+  if (settings.server) visit(); else screenPage();
+}
+const outside = url => { if (/^https?:$/.test((() => { try { return new URL(url).protocol; } catch { return ''; } })())) shell.openExternal(url); };
+
+// ---------- By the clock ----------
+function menu() {
+  if (!tray) return;
+  tray.setToolTip(call.on ? `Sh!ttalk, in a call${call.muted ? ', muted' : ''}` : 'Sh!ttalk');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Sh!ttalk', click: show }, { type: 'separator' },
+    { label: 'Mute', type: 'checkbox', checked: !!call.muted, enabled: !!call.on, click: () => tell('key', 'mute') },
+    { label: 'Stop hearing', type: 'checkbox', checked: !!call.deaf, enabled: !!call.on, click: () => tell('key', 'deafen') }, { type: 'separator' },
+    { label: 'Use a different server', click: () => { show(); screenPage(); } },
+    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+
+// ---------- Popups ----------
+const cards = []; let card = 0, ready = false;
+function pop({ title, text, channel }) {
+  const c = { id: ++card, title: String(title || '').slice(0, 80), text: String(text || '').slice(0, 220), channel: Number.isSafeInteger(channel) ? channel : null };
+  cards.push(c); if (cards.length > 3) cards.shift();
+  if (!popup) {
+    popup = new BrowserWindow({ width: 380, height: 120, show: false, frame: false, transparent: true, resizable: false, movable: false, focusable: false, skipTaskbar: true, hasShadow: false, alwaysOnTop: true, webPreferences: web() });
+    popup.setAlwaysOnTop(true, 'screen-saver'); popup.loadFile('popup.html'); popup.webContents.once('did-finish-load', () => { ready = true; deal(); });
+  } else deal();
+  setTimeout(() => drop(c.id), 7000);
+}
+function drop(id) { const i = cards.findIndex(c => c.id === id); if (i >= 0) { cards.splice(i, 1); deal(); } }
+function deal() {
+  if (!ready) return;
+  if (!cards.length) return popup.hide();
+  const height = cards.length * 96 + 8, area = screen.getPrimaryDisplay().workArea;
+  popup.setBounds({ x: area.x + area.width - 392, y: area.y + area.height - height - 8, width: 380, height });
+  popup.webContents.send('cards', cards); popup.showInactive();
+}
+
+// ---------- Sharing the screen ----------
+let choose;
+async function pick(request, answer) {
+  if (!ours(request.frame?.url || request.securityOrigin)) return answer(null);
+  choose?.(null);
+  const picker = new BrowserWindow({ parent: win, modal: true, width: 860, height: 620, title: 'Share your screen', icon, backgroundColor: '#17181b', show: false, autoHideMenuBar: true, minimizable: false, maximizable: false, webPreferences: web() });
+  picker.removeMenu();
+  let done = false; const finish = streams => { if (done) return; done = true; choose = null; try { answer(streams); } catch { /* it was cancelled */ } if (!picker.isDestroyed()) picker.close(); };
+  let list = [];
+  choose = id => { const source = id && list.find(s => s.id === id); if (!source) return finish(null); finish({ video: source, ...(request.audioRequested && WINDOWS && settings.sound && { audio: 'loopback' }) }); };
+  picker.on('closed', () => finish(null));
+  sources = async () => { list = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 400, height: 225 }, fetchWindowIcons: true }); return { sound: WINDOWS && request.audioRequested ? settings.sound : null, list: list.filter(s => s.name !== 'Share your screen').map(s => ({ id: s.id, name: s.name, screen: s.id.startsWith('screen'), picture: s.thumbnail.isEmpty() ? '' : s.thumbnail.toDataURL(), icon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '' })) }; };
+  await picker.loadFile('picker.html'); if (!picker.isDestroyed()) picker.show();
+}
+let sources = async () => ({ list: [] });
+
+app.whenReady().then(() => {
+  const s = session.defaultSession, ALLOWED = new Set(['media', 'display-capture', 'fullscreen', 'clipboard-sanitized-write', 'notifications', 'screen-wake-lock', 'speaker-selection']);
+  s.setPermissionRequestHandler((w, what, answer, d) => answer(w === win?.webContents && ours(d.requestingUrl) && ALLOWED.has(what)));
+  s.setPermissionCheckHandler((w, what, from) => ours(from) && ALLOWED.has(what));
+  s.setDisplayMediaRequestHandler((r, a) => { pick(r, a).catch(e => { console.error(e); a(null); }); });
+
+  on('server', local, async text => {
+    let u; const typed = String(text).trim(); try { u = new URL(/^https?:\/\//i.test(typed) ? typed : 'https://' + typed); } catch { return 'That doesn\'t look like an address.'; }
+    if (u.protocol !== 'https:' && u.hostname !== 'localhost') return 'The address needs to start with https.';
+    try { const r = await fetch(u.origin + '/health', { signal: AbortSignal.timeout(8000) }); if (!r.ok || (await r.json()).ok !== true) throw 0; } catch { return `Can't find Sh!ttalk at ${u.host}.`; }
+    save({ server: u.origin }); visit(/^#(join|c)=[\w-]+$/.test(u.hash) ? u.hash : ''); return '';
+  });
+  on('sources', local, () => sources()); on('choose', local, (id, sound) => { if (typeof sound === 'boolean') save({ sound }); choose?.(id); });
+  on('card', local, id => { const c = cards.find(x => x.id === id); drop(id); if (!c) return; show(); if (c.channel) tell('open', c.channel); });
+  on('popup', ours, m => { if (settings.popups) pop(m || {}); });
+  on('keys', ours, list => keys.set(list));
+  on('state', ours, c => { call = { on: !!c?.on, muted: !!c?.muted, deaf: !!c?.deaf }; menu(); });
+  on('settings', ours, change => {
+    if (typeof change?.popups === 'boolean') save({ popups: change.popups });
+    if (typeof change?.start === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: change.start, args: ['--hidden'] });
+    return { popups: settings.popups, start: app.isPackaged && app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin, version: app.getVersion() };
+  });
+
+  open();
+  tray = new Tray(icon.resize({ width: 32, height: 32 })); tray.on('click', show); menu();
+});
+app.on('second-instance', show); app.on('activate', show);
+app.on('before-quit', () => { quitting = true; keys.stop(); });
+app.on('window-all-closed', () => app.quit());

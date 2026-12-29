@@ -88,7 +88,7 @@ export function makeCall({ api, changed, toast, live }) {
   const trouble = (e, what) => {
     console.error(e);
     const name = e?.name;
-    if (what === 'screen' && name === 'NotAllowedError') return;   // they pressed Cancel
+    if (what === 'screen' && (name === 'NotAllowedError' || window.desktop && /Invalid capture constraints/.test(e?.message))) return;   // they pressed Cancel
     const it = { mic: 'microphone', camera: 'camera', screen: 'screen' }[what];
     toast(name === 'NotAllowedError' ? `Your browser is blocking the ${it}. Allow it in the site settings, next to the address.` : name === 'NotFoundError' ? `No ${it} found` : name === 'NotReadableError' ? `Another app is using the ${it}` : `Could not start the ${it}`);
   };
@@ -163,8 +163,21 @@ export function makeCall({ api, changed, toast, live }) {
       if (powerEfficient) hardware.add(line(c));
     } catch { /* this browser can't say */ } }));
     const h264 = all.filter(c => /h264/i.test(c.mimeType));
-    return h264.length && (k.hint === 'motion' || h264.some(c => /42e0/.test(c.sdpFmtpLine) && hardware.has(line(c)))) ? 'h264' : 'vp8';
+    return h264.length && (k.hint === 'motion' || h264.some(usable)) ? 'h264' : 'vp8';
   }
+  const usable = c => /h264/i.test(c.mimeType) && /packetization-mode=1/.test(c.sdpFmtpLine) && !/profile-level-id=64/.test(c.sdpFmtpLine) && hardware.has(line(c));   // the call server doesn't take 64
+  // The browser sends the first H.264 flavour both sides accept, so put one the graphics card can make first.
+  const P = window.RTCPeerConnection?.prototype, addTransceiver = P?.addTransceiver;
+  if (addTransceiver) P.addTransceiver = function (what, options) {
+    const t = addTransceiver.call(this, what, options);
+    try {
+      if ((what?.kind || what) === 'video' && options?.direction === 'sendonly') {
+        const all = RTCRtpSender.getCapabilities('video').codecs, best = all.filter(usable);
+        if (best.length) t.setCodecPreferences([...best, ...all.filter(c => !best.includes(c))]);
+      }
+    } catch (e) { console.warn('Could not put the graphics card first', e); }
+    return t;
+  };
   let formats = {};
   call.lookUpFormats = async () => { for (const [n, k] of Object.entries(call.shareKinds)) formats[n] ||= await format(k); };
   call.share = async kind => {
@@ -222,10 +235,13 @@ export function makeCall({ api, changed, toast, live }) {
 
   // Push to talk. A browser only hears the key while this window is in front.
   const typing = e => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && prefs.ptt.length === 1;
-  const held = (on, e) => { if (!prefs.ptt || e.code !== prefs.pttCode || call.state !== 'on' || call.muted || on && typing(e) || !!call.holding === on) return; if (on) e.preventDefault(); call.holding = on; mic(on); };
+  call.hold = on => { if (!prefs.ptt || call.state !== 'on' || on && call.muted || !!call.holding === on) return false; call.holding = on; mic(on); return true; };
+  // The Windows app listens everywhere. It must not open the microphone while the key is being typed into a message.
+  call.heldAnywhere = on => { const at = document.activeElement; if (on && document.hasFocus() && at && typing({ target: at })) return; call.hold(on); };
+  const held = (on, e) => { if (window.desktop || !prefs.ptt || e.code !== prefs.pttCode || on && typing(e)) return; if (call.hold(on) && on) e.preventDefault(); };
   addEventListener('keydown', e => { if (!e.repeat) held(true, e); });
   addEventListener('keyup', e => held(false, e));
-  addEventListener('blur', () => { if (call.holding) { call.holding = false; mic(false); } });
+  addEventListener('blur', () => { if (call.holding && !window.desktop) { call.holding = false; mic(false); } });
 
   const clips = new Map();
   call.honk = file => {

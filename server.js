@@ -44,7 +44,11 @@ fs.writeFileSync(path.join(DATA, 'livekit', 'livekit.yaml'), JSON.stringify({
     tcp_port: 7881, udp_port: 7882, use_external_ip: process.env.INTERNET === '1', advertise_internal_ip: process.env.INTERNET === '1',
     ...(ADDRESS && { ips: { includes: [ADDRESS + (ADDRESS.includes(':') ? '/128' : '/32')] } }),
   },
-  room: { empty_timeout: 30, departure_timeout: 5 },
+  room: { empty_timeout: 30, departure_timeout: 5, enabled_codecs: [
+    ...['audio/PCMU', 'audio/PCMA', 'audio/opus', 'audio/red', 'video/VP8', 'video/H264', 'video/VP9', 'video/AV1', 'video/H265', 'video/rtx'].map(mime => ({ mime })),
+    // Chrome on Windows never uses the graphics card for the one H.264 flavour the call server takes by default (42e0), only for these.
+    ...['4d001f', '42001f'].map(p => ({ mime: 'video/H264', fmtp_line: `level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=${p}` })),
+  ] },
 }, null, 2));
 
 if (!db.get('SELECT 1 FROM channels')) {
