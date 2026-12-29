@@ -97,7 +97,7 @@ export function makeCall({ api, changed, toast, live }) {
     if (call.state !== 'off') { if (call.channel === id) return; await call.leave(); }
     if (!navigator.mediaDevices) { toast('Calls need a secure address, one starting with https'); return; }
     const turn = ++wanted;
-    Object.assign(call, { channel: id, state: 'joining', camera: false, screen: false }); changed();
+    Object.assign(call, { channel: id, state: 'joining', holding: false, camera: false, screen: false }); changed();
     const room = new LK.Room({
       adaptiveStream: true, dynacast: true, disconnectOnPageLeave: true,
       audioCaptureDefaults: micSetup(),
@@ -118,7 +118,7 @@ export function makeCall({ api, changed, toast, live }) {
         if (call.room !== room) return;
         const moved = why === LK.DisconnectReason.DUPLICATE_IDENTITY;
         if (!call.leaving) toast(moved ? 'You joined the call somewhere else' : 'The call ended');
-        Object.assign(call, { room: null, channel: 0, state: 'off', camera: false, screen: false }); lock(false); call.report(); changed();
+        Object.assign(call, { room: null, channel: 0, state: 'off', holding: false, camera: false, screen: false }); lock(false); call.report(); changed();
       });
     try {
       const { token } = await api('POST', `/channels/${id}/call`);
@@ -136,13 +136,13 @@ export function makeCall({ api, changed, toast, live }) {
   };
   call.leave = async () => {
     wanted++; const room = call.room; call.leaving = true; call.blip(600, 400);
-    Object.assign(call, { room: null, channel: 0, state: 'off', camera: false, screen: false });
+    Object.assign(call, { room: null, channel: 0, state: 'off', holding: false, camera: false, screen: false });
     lock(false); call.report(); changed(); ears.replaceChildren();
     try { await room?.disconnect(); } finally { call.leaving = false; }
   };
 
   const mic = async on => { try { await setMic(on); } catch (e) { call.muted = true; trouble(e, 'mic'); } sync(); };
-  call.mute = async (to = !call.muted) => { call.muted = to; if (!to && call.deaf) { call.deaf = false; levels(); } call.blip(to ? 300 : 500); if (!prefs.ptt) await mic(!to); else sync(); };
+  call.mute = async (to = !call.muted) => { call.muted = to; if (!to && call.deaf) { call.deaf = false; levels(); } call.blip(to ? 300 : 500); await mic(!to && (!prefs.ptt || !!call.holding)); };
   call.deafen = async () => { if (!call.deaf) call.blip(300, 200); call.deaf = !call.deaf; levels(); if (call.deaf && !call.muted) { call.muted = call.byDeaf = true; await mic(false); } else if (!call.deaf && call.byDeaf) { call.byDeaf = false; call.muted = false; await mic(!prefs.ptt); } sync(); };
   call.video = async () => { try { await call.room.localParticipant.setCameraEnabled(!call.camera); } catch (e) { trouble(e, 'camera'); } sync(); };
   call.canShare = !!navigator.mediaDevices?.getDisplayMedia && !/Android|iPhone|iPad/.test(navigator.userAgent);
@@ -240,7 +240,7 @@ export function makeCall({ api, changed, toast, live }) {
         const track = call.room?.localParticipant.getTrackPublication(LK.Track.Source.Microphone)?.track; if (!track) return;
         await track.stopProcessor(); await track.restartTrack(micSetup()); if (strong()) await track.setProcessor(quieter());
       }));
-      if (key === 'ptt') await mic(!v && !call.muted);
+      if (key === 'ptt') { call.holding = false; await mic(!v && !call.muted); }
     } catch (e) { console.error(e); toast('Could not switch to that device'); }
   };
   call.unblock = () => call.room?.startAudio();
