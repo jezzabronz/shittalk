@@ -1,6 +1,6 @@
 {
   "name": "shittalk",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -18,7 +18,10 @@
   },
   "devDependencies": {
     "@fontsource-variable/onest": "^6.0.1",
+    "@fontsource/noto-color-emoji": "^6.0.1",
     "@sapphi-red/web-noise-suppressor": "0.4.2",
+    "country-flag-emoji-polyfill": "^0.1.10",
+    "emojibase-data": "^18.0.0",
     "lucide-static": "^1.96.0"
   }
 }

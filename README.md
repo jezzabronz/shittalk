@@ -2,7 +2,9 @@
 
 Chat, voice, video and screen sharing for you and your friends, on your own server. It runs in the browser and can be installed like an app on phones and computers. People join with an invite link.
 
-- Text channels and private messages, with files, reactions and replies
+- Text channels and private messages, with files, reactions, replies and every emoji
+- A chat beside every call, and a search through everything ever said
+- GIFs and stickers, with a free key from KLIPY (Settings, This place)
 - Voice and video calls, meant for up to about 10 people
 - Screen sharing up to 1440p at 60 fps, on the graphics card where the browser allows it
 - A soundboard, with five terrible sounds to start you off
@@ -110,7 +112,7 @@ Everything is in the `data` folder: accounts, messages, files and keys. Stop the
 
 ## Privacy
 
-Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service.
+Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service. If you turn GIFs on, people's browsers load them straight from KLIPY, which sees their address and what they search for there.
 
 ## Build it yourself
 

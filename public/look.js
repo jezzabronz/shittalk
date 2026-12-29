@@ -8,4 +8,5 @@
   };
   dark.addEventListener('change', window.setLook);
   window.setLook();
+  if (/Windows/.test(navigator.userAgent)) document.documentElement.classList.add('win');
 })();

@@ -76,9 +76,9 @@ const cleanName = v => {
   return /^[\p{L}\p{N}_.-]+$/u.test(n) ? n : no(400, 'Use letters, numbers, dots, dashes and underscores, without spaces');
 };
 const password = v => typeof v === 'string' && v.length >= 10 && v.length <= 200 ? v : no(400, 'Use a password of at least 10 characters');
-const emoji = v => { const e = str(v, 16, 'The emoji'); return /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e) ? e : no(400, 'That is not an emoji'); };
+const emoji = v => { const e = str(v, 16, 'The emoji'); return /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e.replace('ℹ', '')) ? e : no(400, 'That is not an emoji'); };
 
-const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), mixes = limiter(60, 5_000), uploads = limiter(40, 10 * 60_000);
+const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), mixes = limiter(60, 5_000), searches = limiter(40, 10_000), uploads = limiter(40, 10 * 60_000);
 
 function address(req) {
   const from = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
@@ -99,12 +99,12 @@ const sounds = () => db.all('SELECT id, name, emoji, file, user FROM sounds ORDE
 
 function messageViews(rows) {
   return rows.map(m => {
-    const r = m.reply && db.get('SELECT id, user, text FROM messages WHERE id = ?', m.reply);
+    const r = m.reply && db.get('SELECT id, user, text, gif FROM messages WHERE id = ?', m.reply);
     const reactions = {};
     for (const x of db.all('SELECT emoji, user FROM reactions WHERE message = ? ORDER BY rowid', m.id)) (reactions[x.emoji] ||= []).push(x.user);
     return {
-      id: m.id, channel: m.channel, user: m.user, text: m.text, at: m.at, edited: m.edited, reactions,
-      reply: m.reply ? (r ? { id: r.id, user: r.user, text: r.text.slice(0, 140) } : { id: 0 }) : null,
+      id: m.id, channel: m.channel, user: m.user, text: m.text, at: m.at, edited: m.edited, reactions, gif: m.gif ? JSON.parse(m.gif) : null,
+      reply: m.reply ? (r ? { id: r.id, user: r.user, text: r.text.slice(0, 140) || (r.gif ? 'GIF' : '') } : { id: 0 }) : null,
       files: db.all('SELECT id, name, type, size FROM files WHERE message = ? ORDER BY rowid', m.id),
     };
   });
@@ -164,12 +164,12 @@ async function push(user, note) {
   }
 }
 const mentions = (text, name) => text.toLowerCase().split(/[^\p{L}\p{N}_.@-]+/u).some(w => [`@${name.toLowerCase()}`, '@everyone'].includes(w.replace(/[.-]+$/, '')));
-function notify(c, from, text, filesCount) {
+function notify(c, from, text, filesCount, gif) {
   const looking = new Set([...conns].filter(x => x.visible).map(x => x.user.id));
   for (const u of db.all('SELECT * FROM users WHERE banned = 0 AND id != ?', from.id)) {
     if (!mayEnter(u, c) || looking.has(u.id) || u.notify === 'none') continue;
     if (u.notify === 'mentions' && c.kind !== 'dm' && !mentions(text, u.name)) continue;
-    push(u.id, { title: c.kind === 'dm' ? from.name : `${from.name} in #${c.name}`, body: text.slice(0, 180) || (filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id });
+    push(u.id, { title: c.kind === 'dm' ? from.name : `${from.name} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id });
   }
 }
 
@@ -275,9 +275,9 @@ on('PATCH', '/api/me', async ({ me, body }) => {
 });
 on('PATCH', '/api/place', ({ me, body }) => {
   admin(me);
-  const name = str(body.name, 40, 'The name');
-  db.run("INSERT INTO settings VALUES ('place', ?) ON CONFLICT DO UPDATE SET value = excluded.value", name);
-  tell({ t: 'place', name });
+  const save = (k, v) => db.run('INSERT INTO settings VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', k, v);
+  if (body.name !== undefined) { const name = str(body.name, 40, 'The name'); save('place', name); tell({ t: 'place', name }); }
+  if (body.gifKey !== undefined) { const key = str(body.gifKey, 200, 'The key', 0); if (!/^[\w-]*$/.test(key)) no(400, 'That doesn\'t look like a key'); save('gif_key', key); tell({ t: 'gifs', key }); }
   return { ok: true };
 });
 
@@ -357,33 +357,59 @@ on('POST', '/api/dm', ({ me, body }) => {
 // Messages
 on('GET', '/api/channels/:id/messages', ({ me, args, query }) => {
   const c = enter(me, args[0]);
-  const rows = db.all('SELECT * FROM messages WHERE channel = ? AND id < ? ORDER BY id DESC LIMIT 51', c.id, query.get('before') ? int(query.get('before')) : Number.MAX_SAFE_INTEGER);
-  return { more: rows.length > 50, messages: messageViews(rows.slice(0, 50).reverse()) };
+  const older = (id, n) => db.all('SELECT * FROM messages WHERE channel = ? AND id < ? ORDER BY id DESC LIMIT ?', c.id, id, n), newer = (id, n) => db.all('SELECT * FROM messages WHERE channel = ? AND id > ? ORDER BY id LIMIT ?', c.id, id, n);
+  if (query.get('after')) { const rows = newer(int(query.get('after')), 51); return { later: rows.length > 50, messages: messageViews(rows.slice(0, 50)) }; }
+  if (query.get('around')) {   // a stretch of history, for jumping to something found by searching
+    const id = int(query.get('around')), up = older(id + 1, 26), down = newer(id, 26);
+    return { more: up.length > 25, later: down.length > 25, messages: messageViews([...up.slice(0, 25).reverse(), ...down.slice(0, 25)]) };
+  }
+  const rows = older(query.get('before') ? int(query.get('before')) : Number.MAX_SAFE_INTEGER, 51);
+  return { more: rows.length > 50, later: false, messages: messageViews(rows.slice(0, 50).reverse()) };
 });
+/** Finds messages holding every word, newest first, only in places you can enter. "from:name" narrows it to one person. */
+on('GET', '/api/search', ({ me, query }) => {
+  if (searches.hit('u' + me.id)) no(429, 'Slow down a little');
+  const words = str(query.get('q') ?? '', 100, 'The search').toLowerCase().split(/\s+/), who = [], look = [];
+  for (const w of words.slice(0, 10)) (/^from:./.test(w) ? who : look).push(w.replace(/^from:@?/, ''));
+  const one = query.get('channel') ? enter(me, query.get('channel')).id : null, before = query.get('before') ? int(query.get('before')) : Number.MAX_SAFE_INTEGER;
+  const rows = db.all(`SELECT m.* FROM messages m JOIN channels c ON c.id = m.channel WHERE m.id < ? AND (c.kind != 'dm' OR c.a = ? OR c.b = ?) ${one ? 'AND m.channel = ?' : ''}
+    ${who.map(() => 'AND m.user IN (SELECT id FROM users WHERE low(name) = ?)').join(' ')}
+    ${look.map(() => "AND (instr(low(m.text), ?) OR instr(low(json_extract(m.gif, '$.title')), ?) OR EXISTS (SELECT 1 FROM files f WHERE f.message = m.id AND instr(low(f.name), ?)))").join(' ')}
+    ORDER BY m.id DESC LIMIT 31`, before, me.id, me.id, ...(one ? [one] : []), ...who, ...look.flatMap(w => [w, w, w]));
+  return { more: rows.length > 30, messages: messageViews(rows.slice(0, 30)) };
+});
+/** GIFs stay where they are: KLIPY's rules don't allow copies, so only the address is kept, and only theirs is accepted. */
+function gifOf(g) {
+  if (g == null) return null;
+  let u; try { u = new URL(g.url); } catch { /* handled below */ }
+  if (!u || u.protocol !== 'https:' || u.port || u.username || !GIF_HOSTS.includes(u.hostname) || g.url.length > 600) no(400, 'That GIF can\'t be used here');
+  const side = v => Math.max(1, Math.min(2000, Math.round(+v) || 200));
+  return JSON.stringify({ url: u.href, w: side(g.w), h: side(g.h), title: String(g.title || '').slice(0, 200) });
+}
 on('POST', '/api/channels/:id/messages', ({ me, args, body }) => {
   const c = enter(me, args[0]);
   if (posts.hit('u' + me.id)) no(429, 'Slow down a little');
-  const files = Array.isArray(body.files) ? body.files.slice(0, 10) : [];
-  const text = str(body.text ?? '', 4000, 'The message', files.length ? 0 : 1);
+  const files = Array.isArray(body.files) ? body.files.slice(0, 10) : [], gif = gifOf(body.gif);
+  const text = str(body.text ?? '', 4000, 'The message', files.length || gif ? 0 : 1);
   if (c.kind === 'dm' && member(c.a === me.id ? c.b : c.a).banned) no(403, 'They are no longer here');
   if (body.reply && message(body.reply).channel !== c.id) no(400, 'You can only reply in the same channel');
   const id = db.tx(() => {
     files.forEach(f => own(me, f, 'message'));
-    const id = Number(db.run('INSERT INTO messages (channel, user, text, reply, at) VALUES (?, ?, ?, ?, ?)', c.id, me.id, text, body.reply || null, Date.now()).lastInsertRowid);
+    const id = Number(db.run('INSERT INTO messages (channel, user, text, reply, at, gif) VALUES (?, ?, ?, ?, ?, ?)', c.id, me.id, text, body.reply || null, Date.now(), gif).lastInsertRowid);
     files.forEach(f => db.run('UPDATE files SET message = ? WHERE id = ?', id, f));
     markRead(me.id, c.id, id);
     return id;
   });
   const m = messageViews([message(id)])[0];
   tell({ t: 'message', message: m }, audience(c));
-  notify(c, me, text, files.length);
+  notify(c, me, text, files.length, gif);
   return { message: m };
 });
 on('PATCH', '/api/messages/:id', ({ me, args, body }) => {
   const m = message(args[0]), c = enter(me, m.channel);
   if (m.user !== me.id) no(403, 'You can only edit your own messages');
   const hasFiles = db.get('SELECT 1 FROM files WHERE message = ?', m.id);
-  db.run('UPDATE messages SET text = ?, edited = ? WHERE id = ?', str(body.text, 4000, 'The message', hasFiles ? 0 : 1), Date.now(), m.id);
+  db.run('UPDATE messages SET text = ?, edited = ? WHERE id = ?', str(body.text, 4000, 'The message', hasFiles || m.gif ? 0 : 1), Date.now(), m.id);
   tell({ t: 'changed', message: messageViews([message(m.id)])[0] }, audience(c));
   return { ok: true };
 });
@@ -555,8 +581,9 @@ on('DELETE', '/api/push', ({ me, body }) => { db.run('DELETE FROM push WHERE end
 
 // ---------- Web server ----------
 const SAFE = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cross-origin-resource-policy': 'same-origin' };
-const CSP = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json', mp3: 'audio/mpeg', wasm: 'application/wasm' };
+const GIF_HOSTS = ['static.klipy.com', 'static1.klipy.com', 'static2.klipy.com'];
+const CSP = `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: ${GIF_HOSTS.map(h => 'https://' + h).join(' ')}; media-src 'self' blob:; font-src 'self'; connect-src 'self' https://api.klipy.com; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json', mp3: 'audio/mpeg', wasm: 'application/wasm', json: 'application/json' };
 const PUBLIC = path.join(HERE, 'public');
 const statics = new Map(fs.readdirSync(PUBLIC).filter(n => TYPES[n.split('.').pop()]).map(n => ['/' + n, n]));
 statics.set('/', 'index.html');
@@ -644,7 +671,7 @@ function connected(ws, me) {
   conns.add(c);
   send(c, {
     t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), online: online(), channels: channelsFor(me), unread: unread(me),
-    sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
+    sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), gifKey: db.setting('gif_key') || '', pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
   });
   if (first) tell({ t: 'online', online: online() });
   ws.on('pong', () => { c.alive = true; });

@@ -42,6 +42,8 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS push (
       endpoint TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, keys TEXT NOT NULL);
   `);
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'gif')) db.exec('ALTER TABLE messages ADD COLUMN gif TEXT');
+  db.function('low', { deterministic: true }, s => s == null ? '' : String(s).toLowerCase());   // SQLite's own only knows English letters
   const cache = new Map();
   const q = sql => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);
   return {

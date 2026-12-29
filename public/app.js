@@ -100,7 +100,7 @@ const heard = {
   ready(m) {
     const again = !!S.me; retry = 0;
     if (S.version && S.version !== m.version && call.state === 'off') return location.reload();
-    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), users: new Map(m.users.map(u => [u.id, u])) });
+    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), users: new Map(m.users.map(u => [u.id, u])) });
     $('#gate').hidden = true; $('#gate').replaceChildren(); $('#app').hidden = false; S.logs.clear();
     say({ t: 'visible', on: !document.hidden }); if (call.state === 'on') call.report();
     drawAll();
@@ -109,12 +109,12 @@ const heard = {
     if (first) open(first.id, !again && !asked && innerWidth <= 760); if (!again) tips();
   },
   message({ message: m }) {
-    const log = S.logs.get(m.channel); if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
+    const log = S.logs.get(m.channel); if (log?.later) { if (m.user === S.me.id && m.channel === S.here) latest(); } else if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
     const typed = m.channel + ':' + m.user; clearTimeout(S.typing.get(typed)); S.typing.delete(typed); drawTyping();
-    const looking = m.channel === S.here && !document.hidden && (!desktop || document.hasFocus()) && $('#main').offsetParent;
-    if (m.user !== S.me.id) { if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!looking && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { call.blip(740, 990); const c = chan(m.channel); desktop?.popup({ title: user(m.user).name + (c && c.kind !== 'dm' ? ` in ${title(c)}` : ''), text: m.text || 'Sent a file', channel: m.channel }); } }
-    if (m.channel === S.here) drawLog(m.user === S.me.id ? 'end' : 'keep');
-    drawLists();
+    const looking = m.channel === S.here && !document.hidden && (!desktop || document.hasFocus()) && $('#log').offsetParent;
+    if (m.user !== S.me.id) { if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!looking && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { call.blip(740, 990); const c = chan(m.channel); desktop?.popup({ title: user(m.user).name + (c && c.kind !== 'dm' ? ` in ${title(c)}` : ''), text: m.text || (m.gif ? 'Sent a GIF' : 'Sent a file'), channel: m.channel }); } }
+    if (m.channel === S.here) drawLog(m.user === S.me.id && !log?.later ? 'end' : 'keep');
+    drawLists(); if (m.channel === S.here) drawTop();
   },
   changed({ message: m }) { const l = S.logs.get(m.channel)?.list, i = l?.findIndex(x => x.id === m.id); if (i >= 0) l[i] = m; if (m.channel === S.here) drawLog('keep'); },
   gone({ id, channel }) { const log = S.logs.get(channel); if (log) log.list = log.list.filter(x => x.id !== id); if (channel === S.here) drawLog('keep'); },
@@ -125,7 +125,7 @@ const heard = {
   voice(m) { S.voices = m.voices; drawLists(); drawStage(); },
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
   loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, clock(m) { loops.clock(m); },
-  place(m) { S.place = m.name; drawLists(); },
+  place(m) { S.place = m.name; drawLists(); }, gifs(m) { S.gifKey = m.key; },
   honk(m) { const s = S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(s.file); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
   ring(m) { if (call.channel === m.channel) return; desktop?.popup({ title: `${user(m.user).name} is calling`, text: 'Click to open the chat and answer.', channel: m.channel }); const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; call.blip(660, 880, 660, 880); },
   moved() { if (call.state !== 'off') call.leave(); },
@@ -177,37 +177,41 @@ function editChannel(kind, c) {
 }
 
 // ---------- Opening a channel ----------
+// In a voice channel the chat sits to the left of the call, unless you have put it away. On a phone there is only room for it when asked.
+const beside = to => { if (to != null) localStorage.setItem('beside', to ? 1 : 0); const v = localStorage.getItem('beside'); return v == null ? innerWidth > 760 : v === '1'; };
+/** The list of people. A call already shows who is in it, so there it stays away until asked for. */
+function people(flip) { const k = chan(S.here)?.kind === 'voice' ? 'people-voice' : 'people', kept = localStorage.getItem(k); let on = kept == null ? k === 'people' : kept === '1'; if (innerWidth <= 1080 && !flip) on = false; if (flip) { on = !$('#app').classList.contains('with-people'); localStorage.setItem(k, on ? 1 : 0); } $('#app').classList.toggle('with-people', on); }
 async function open(id, quiet) {
   if (!chan(id)) return;
   if (S.here) S.drafts[S.here] = $('#composer textarea')?.value || '';
   const other = S.here !== id; S.here = id; S.reply = S.editing = null; if (other) S.adding = [];
   localStorage.setItem('here', id); if (!quiet) $('#app').classList.add('in');
-  S.chatToo = false; S.big = null; S.freshFrom = null;
+  S.chatToo = beside(); S.big = null; S.freshFrom = null; if (other) { endFind(); if (S.logs.get(id)?.later) S.logs.delete(id); } people();
   drawLists(); drawTop(); drawStage(); drawComposer(); drawTyping();
   if (!S.logs.has(id)) {
     $('#log').replaceChildren();
     const r = await attempt(() => api('GET', `/channels/${id}/messages`)); if (!r) return;
-    S.logs.set(id, { list: r.messages, more: r.more });
+    S.logs.set(id, { list: r.messages, more: r.more, later: r.later });
   }
   if (S.here !== id) return;
   const n = S.unread[id], list = S.logs.get(id).list; if (n) S.freshFrom = list.filter(m => m.user !== S.me.id).slice(-n)[0]?.id;
   drawLog('end'); if (!quiet) seen(id);
   if (!touch && chan(id).kind !== 'voice') $('#composer textarea')?.focus();
 }
-function seen(id) { const last = S.logs.get(id)?.list.at(-1)?.id; if (document.hidden || !$('#main').offsetParent) return; if (last) say({ t: 'read', channel: id, last }); if (S.unread[id]) { delete S.unread[id]; drawLists(); } }
+function seen(id) { const last = S.logs.get(id)?.list.at(-1)?.id; if (document.hidden || !$('#log').offsetParent || S.logs.get(id)?.later) return; if (last) say({ t: 'read', channel: id, last }); if (S.unread[id]) { delete S.unread[id]; drawLists(); } }
 function drawTop() {
   const c = chan(S.here); if (!c || !S.me) return;
   const inThis = call.channel === c.id, voice = c.kind === 'voice';
   fill($('#top'), tap('arrow-left', 'Back to channels', () => { S.drafts[S.here] = $('#composer textarea')?.value || ''; $('#app').classList.remove('in'); drawLists(); }, { id: 'back' }),
     c.kind === 'dm' ? face(mate(c), 32, S.online.has(mate(c).id)) : icon(voice ? 'volume-2' : 'hash'), h('h1', null, title(c)),
-    c.kind === 'dm' && !inThis && tap('phone', 'Call ' + title(c), () => call.join(c.id)), (voice || c.kind === 'dm' && inThis) && tap('message-square', S.chatToo ? 'Hide the chat' : 'Show the chat', () => { S.chatToo = !S.chatToo; drawStage(); drawLog('end'); seen(S.here); }, { 'aria-pressed': String(!!S.chatToo) }),
-    c.kind !== 'dm' && isAdmin() && tap('pencil', 'Change this channel', () => editChannel(c.kind, c)), tap('users', 'People', () => { $('#app').classList.toggle('with-people'); localStorage.setItem('people', $('#app').classList.contains('with-people') ? 1 : 0); }));
+    c.kind === 'dm' && !inThis && tap('phone', 'Call ' + title(c), () => call.join(c.id)), (voice || c.kind === 'dm' && inThis) && tap('message-square', S.chatToo ? 'Hide the chat' : 'Show the chat', () => { S.chatToo = beside(!S.chatToo); drawStage(); drawTop(); drawLog('end'); seen(S.here); }, { 'aria-pressed': String(!!S.chatToo), class: !S.chatToo && S.unread[c.id] ? 'dot' : '' }),
+    c.kind !== 'dm' && isAdmin() && tap('pencil', 'Change this channel', () => editChannel(c.kind, c)), tap('users', 'People', () => people(true)));
   const bar = $('#callbar'); bar.hidden = call.state === 'off' || inThis;
   if (!bar.hidden) { bar.replaceChildren(icon('volume-2'), `In a call: ${title(chan(call.channel) || { name: 'call' })}. Go back to it`); bar.onclick = () => open(call.channel); }
 }
 
 // ---------- Messages ----------
-const atEnd = () => { const l = $('#log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 90; };
+const atEnd = () => { const l = $('#log'); return !S.logs.get(S.here)?.later && l.scrollHeight - l.scrollTop - l.clientHeight < 90; };
 const tagged = t => t.toLowerCase().split(/[^\p{L}\p{N}_.@-]+/u).some(w => ['@everyone', '@' + S.me.name.toLowerCase()].includes(w.replace(/[.-]+$/, '')));
 /** Turns *stars*, `ticks`, links and @names into elements. */
 function rich(text) {
@@ -222,7 +226,7 @@ function rich(text) {
   }
   out.push(text.slice(at)); return out;
 }
-const onlyEmoji = t => t.length <= 24 && /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\u200d|\ufe0f|\s)+$/u.test(t);
+const onlyEmoji = t => t.length <= 24 && /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|[\u{E0020}-\u{E007F}]|[0-9#*]\ufe0f?\u20e3|\u200d|\ufe0f|\s)+$/u.test(t);
 function fileView(f) {
   const src = '/files/' + f.id, kind = f.type.split('/')[0];
   const grew = { onload: settle, onloadedmetadata: settle };
@@ -248,6 +252,7 @@ function drawLog(where) {
   }
   box.replaceChildren(...kids);
   box.scrollTop = end ? box.scrollHeight : where === 'older' ? box.scrollHeight - fromEnd : top; stick = end;
+  toLatest();
   if (focus) box.querySelector(`.msg[data-id="${focus}"] .tools button`)?.focus({ preventScroll: true });
 }
 function messageView(m, first) {
@@ -256,21 +261,93 @@ function messageView(m, first) {
     first ? Object.assign(face(u, 40), { onclick: () => profile(u.id) }) : h('time', null, clock(m.at)),
     h('div.body', null, first && h('div.head', null, h('b', null, u.name), h('time', { title: new Date(m.at).toLocaleString() }, clock(m.at))),
       m.reply && h('button.quote', { onclick: () => m.reply.id && $('#log').querySelector(`[data-id="${m.reply.id}"]`)?.scrollIntoView({ block: 'center' }) }, m.reply.id ? `${user(m.reply.user).name}: ${m.reply.text || 'a file'}` : 'A deleted message'),
-      m.text && h('div.text', { class: onlyEmoji(m.text) ? 'big' : '' }, rich(m.text), m.edited && h('span.hint', null, ' (edited)')), m.files.length > 0 && h('div.files', null, m.files.map(fileView)),
-      Object.keys(m.reactions).length > 0 && h('div.reacts', null, Object.entries(m.reactions).map(([e, who]) => h('button', { class: who.includes(S.me.id) ? 'mine' : '', title: who.map(x => user(x).name).join(', '), 'aria-label': `${e}, ${who.length}`, onclick: () => react(m, e) }, e, String(who.length))))),
+      m.text && h('div.text', { class: onlyEmoji(m.text) ? 'big' : '' }, rich(m.text), m.edited && h('span.hint', null, ' (edited)')), m.files.length > 0 && h('div.files', null, m.files.map(fileView)), m.gif && h('img.gif', { src: m.gif.url, width: m.gif.w, height: m.gif.h, alt: m.gif.title || 'GIF', title: m.gif.title, loading: 'lazy', referrerPolicy: 'no-referrer', onload: settle }),
+      Object.keys(m.reactions).length > 0 && h('div.reacts', null, Object.entries(m.reactions).map(([e, who]) => h('button', { class: who.includes(S.me.id) ? 'mine' : '', title: who.map(x => user(x).name).join(', '), 'aria-label': `${e}, ${who.length}`, onclick: () => react(m, e) }, h('span.emo', null, e), String(who.length))))),
     h('div.tools', null, tap('smile-plus', 'React', () => pickEmoji(e => react(m, e))), tap('reply', 'Reply', () => { S.reply = m; S.editing = null; drawComposer(true); }), mine && tap('pencil', 'Edit', () => { S.editing = m; S.reply = null; drawComposer(true); }),
       (mine || isAdmin() && c.kind !== 'dm') && tap('trash-2', 'Delete', async () => { if (await sure('Delete this message?', m.text.slice(0, 120) || 'Its files go too.', 'Delete')) attempt(() => api('DELETE', '/messages/' + m.id)); })));
 }
 const react = (m, e) => attempt(() => api('POST', `/messages/${m.id}/react`, { emoji: e }));
 const EMOJI = '💩 👍 👎 ❤️ 😂 🤣 😆 😊 😍 😎 🤔 🙄 😬 😴 🤯 😱 😭 😡 🤬 🥳 🤢 💩 🤡 💀 👀 🙏 👏 💪 🤝 🫡 🤷 🤦 🖕 🔥 ✨ 🎉 💯 ✅ ❌ ⚠️ 🍺 🍻 🍕 ☕ 🎮 🎵 🚀 ✈️ 🚗 🏆 💰 🌈'.split(' ');
-function pickEmoji(done) { const d = sheet('Pick an emoji', () => [h('div.emojis', null, EMOJI.map(e => h('button', { onclick: () => { d.close(); done(e); } }, e))), h('label', null, 'Or type any other', h('input', { maxLength: 16, oninput: e => { if (onlyEmoji(e.target.value)) { const v = e.target.value; d.close(); done(v); } } }))]); }
+let emojis; const GROUPS = [[0, '😀', 'Smileys'], [1, '👋', 'People'], [3, '🐻', 'Animals and nature'], [4, '🍔', 'Food'], [5, '✈️', 'Travel'], [6, '⚽', 'Activities'], [7, '💡', 'Objects'], [8, '💯', 'Symbols'], [9, '🏁', 'Flags']];
+const recent = () => { try { return JSON.parse(localStorage.getItem('emoji')) || []; } catch { return []; } };
+const pickEmoji = done => picker(done);
+/** Emoji, and in the composer also GIFs and stickers. */
+function picker(done, gif, page = 'emoji') {
+  let tone = +localStorage.getItem('tone') || 0, turn = 0, next = '', busy = false; const later = f => { let t; return () => { clearTimeout(t); t = setTimeout(f, 180); }; };
+  const use = e => { localStorage.setItem('emoji', JSON.stringify([e, ...recent().filter(x => x !== e)].slice(0, 36))); d.close(); done(e); };
+  const cell = ([e, words,, tones]) => { const c = tone && tones ? tones[tone - 1] : e; return h('button', { type: 'button', title: words.split(' ').slice(0, 6).join(' '), onclick: () => use(c) }, c); };
+  function emojiPage() {
+    const body = h('div.scroll'), q = h('input', { type: 'search', placeholder: 'Search emoji', 'aria-label': 'Search emoji', oninput: later(() => show()) });
+    const show = () => {
+      if (!emojis) return fill(body, h('p.hint', null, 'Loading')); const words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      if (words.length) { const typed = q.value.trim(), hit = emojis.filter(e => e[0] === typed || words.every(w => e[1].includes(w))), rank = e => e[1].startsWith(words[0]) ? 0 : e[1].split(' ').includes(words[0]) ? 1 : 2; return fill(body, hit.length ? h('div.emojis', null, hit.sort((a, b) => rank(a) - rank(b)).map(cell)) : onlyEmoji(typed) ? h('div.emojis', null, cell([typed, 'this one'])) : h('p.hint', null, 'No emoji like that')); }
+      const mine = [...new Set([...recent(), ...EMOJI])].slice(0, 36); fill(body, h('h3', { 'data-g': 'r' }, 'Recent'), h('div.emojis', null, mine.map(e => h('button', { type: 'button', onclick: () => use(e) }, e))), GROUPS.map(([g,, name]) => [h('h3', { 'data-g': g }, name), h('div.emojis.far', null, emojis.filter(e => e[2] === g).map(cell))]).flat());
+    };
+    const go = g => { q.value = ''; show(); body.querySelector(`[data-g="${g}"]`)?.scrollIntoView(); };
+    if (!emojis) fetch('/emoji.json?v={{v}}').then(r => r.json()).then(x => { emojis = x; show(); }, () => fill(body, h('p.bad', null, 'Could not load the emoji'))); show(); if (!touch) setTimeout(() => q.focus());
+    return [h('div.line', null, q, h('select', { 'aria-label': 'Skin tone', onchange: e => { tone = +e.target.value; localStorage.setItem('tone', tone); show(); } }, ['✋', '✋🏻', '✋🏼', '✋🏽', '✋🏾', '✋🏿'].map((t, i) => h('option', { value: i, selected: i === tone }, t)))), h('nav.groups', null, [['r', '🕘', 'Recent'], ...GROUPS].map(([g, e, name]) => h('button', { type: 'button', title: name, 'aria-label': name, onclick: () => go(g) }, e))), body];
+  }
+  function gifPage(kind) {
+    if (!S.gifKey) return isAdmin() ? [h('p', null, 'GIFs and stickers come from KLIPY, which is free but needs a key from you. It takes a couple of minutes, once, for everyone here.'), h('button.btn.zing', { onclick: () => { d.close(); settings('place'); } }, 'Set it up')] : [h('p.hint', null, 'GIFs aren\'t set up here yet. An admin can turn them on under Settings, This place. You can still attach a GIF of your own with the paperclip.')];
+    const grid = h('div.gifs'), body = h('div.scroll', { onscroll: () => { if (next && !busy && body.scrollHeight - body.scrollTop - body.clientHeight < 500) load(true); } }, grid), q = h('input', { type: 'search', placeholder: 'Search KLIPY', 'aria-label': 'Search KLIPY', oninput: later(() => load()) });
+    async function load(more) {
+      const mine = more ? turn : ++turn, term = q.value.trim(); busy = true;
+      try {
+        const r = await fetch(`https://api.klipy.com/v2/${term ? 'search' : 'featured'}?` + new URLSearchParams({ key: S.gifKey, limit: 24, media_filter: 'tinygif,mediumgif,gif', contentfilter: 'medium', locale: navigator.language.replace('-', '_'), ...(term && { q: term }), ...(kind === 'stickers' && { searchfilter: 'sticker' }), ...(more && next && { pos: next }) }), { referrerPolicy: 'no-referrer', credentials: 'omit' });
+        const out = await r.json().catch(() => ({})); if (mine !== turn || !d.open) return;
+        if (!r.ok || !out.results) throw new Error(r.status === 429 ? 'KLIPY\'s hourly limit is used up. Try again later.' : /key/i.test(out.errors?.message?.[0] || '') ? 'KLIPY doesn\'t accept the key set up here.' : 'KLIPY isn\'t answering properly. Try again soon.');
+        next = out.results.length ? String(out.next || '') : ''; if (!more) { grid.replaceChildren(); body.scrollTop = 0; }
+        for (const g of out.results) { const small = g.media_formats?.tinygif || g.media_formats?.mediumgif || g.media_formats?.gif, big = g.media_formats?.mediumgif || g.media_formats?.gif || small; if (!small?.url) continue; const [w, t] = big.dims || [200, 200], name = g.content_description || g.title || ''; grid.append(h('button', { type: 'button', title: name, onclick: () => { d.close(); gif({ url: big.url, w, h: t, title: name }); } }, h('img', { src: small.url, alt: name, loading: 'lazy', width: w, height: t, referrerPolicy: 'no-referrer' }))); }
+        if (!grid.children.length) grid.replaceChildren(h('p.hint', null, 'Nothing like that'));
+      } catch (e) { if (mine === turn && d.open && !more) grid.replaceChildren(h('p.bad', null, e instanceof TypeError ? 'Can\'t reach KLIPY' : e.message)); } finally { if (mine === turn) busy = false; }
+    }
+    load(); if (!touch) setTimeout(() => q.focus()); return [q, body, h('p.hint', null, 'Powered by KLIPY. It sees your searches and your internet address, not your chats.')];
+  }
+  const d = sheet(gif ? 'Add something' : 'Pick an emoji', () => { turn++; next = ''; return [gif && h('div.seg', null, [['emoji', 'Emoji'], ['gifs', 'GIFs'], ['stickers', 'Stickers']].map(([k, t]) => h('button', { type: 'button', 'aria-pressed': String(page === k), onclick: () => { page = k; d.redraw(); } }, t))), ...(page === 'emoji' ? emojiPage() : gifPage(page))]; }, 'picker');
+}
+const sendGif = g => attempt(async () => { const id = S.here, r = await api('POST', `/channels/${id}/messages`, { text: '', gif: g, reply: S.reply?.id }); if (S.here === id) { S.reply = null; S.freshFrom = null; drawComposer(true); } heard.message({ message: r.message }); });
 function drawTyping() { const who = [...S.typing.keys()].filter(k => k.startsWith(S.here + ':')).map(k => user(+k.split(':')[1]).name); $('#typing').textContent = !who.length ? '' : who.length > 3 ? 'Several people are typing' : who.join(' and ') + (who.length > 1 ? ' are' : ' is') + ' typing'; }
 $('#log').addEventListener('scroll', async () => {
-  stick = atEnd(); if (stick && S.unread[S.here]) seen(S.here);
-  const id = S.here, log = S.logs.get(id); if (!log?.more || log.busy || $('#log').scrollTop > 300) return;
+  stick = atEnd(); if (stick && S.unread[S.here]) seen(S.here); toLatest();
+  const id = S.here, log = S.logs.get(id), l = $('#log');
+  if (log?.later && !log.busy && l.scrollHeight - l.scrollTop - l.clientHeight < 300) { log.busy = true; const r = await attempt(() => api('GET', `/channels/${id}/messages?after=${log.list.at(-1).id}`)); if (r) { log.list.push(...r.messages.filter(m => !log.list.some(x => x.id === m.id))); log.later = r.later; if (S.here === id) drawLog('keep'); } log.busy = false; return; }
+  if (!log?.more || log.busy || $('#log').scrollTop > 300) return;
   log.busy = true; const r = await attempt(() => api('GET', `/channels/${id}/messages?before=${log.list[0].id}`)); if (r) { log.list.unshift(...r.messages); log.more = r.more; if (S.here === id) drawLog('older'); } log.busy = false;
 }, { passive: true });
 new ResizeObserver(settle).observe($('#log'));
+function toLatest() { const b = $('#latest'), l = $('#log'), log = S.logs.get(S.here); b.hidden = !log || !l.offsetParent || !log.later && l.scrollHeight - l.scrollTop - l.clientHeight < 900; if (!b.firstChild) { b.append(icon('arrow-down'), 'Latest'); b.onclick = latest; } }
+async function latest() { const id = S.here; if (S.logs.get(id)?.later) { const r = await attempt(() => api('GET', `/channels/${id}/messages`)); if (!r) return; S.logs.set(id, { list: r.messages, more: r.more, later: false }); } if (S.here === id) { drawLog('end'); seen(id); } }
+
+// ---------- Searching ----------
+const F = { q: '', all: false, list: null, more: false, turn: 0 }; let findLater;
+const findBox = h('input', { type: 'search', placeholder: 'Search this chat', 'aria-label': 'Search this chat', maxLength: 100, autocomplete: 'off', oninput: () => { clearTimeout(findLater); findLater = setTimeout(find, 220); }, onkeydown: e => { if (e.key === 'Escape') { endFind(); findBox.blur(); } else if (e.key === 'Enter') { clearTimeout(findLater); find(); } } });
+$('#find').append(icon('search'), findBox);
+function endFind() { clearTimeout(findLater); F.turn++; F.q = findBox.value = ''; F.list = null; drawHits(); }
+async function find(older) {
+  const q = findBox.value.trim(), more = older === true, turn = ++F.turn; if (!q) { F.q = ''; F.list = null; return drawHits(); }
+  F.q = q; const r = await attempt(() => api('GET', '/search?' + new URLSearchParams({ q, ...(!F.all && { channel: S.here }), ...(more && F.list?.length && { before: F.list.at(-1).id }) })));
+  if (!r || turn !== F.turn) return; F.list = more ? [...F.list, ...r.messages] : r.messages; F.more = r.more; drawHits(); if (!more) $('#hits').scrollTop = 0;
+}
+/** Marks the words that were searched for. */
+function marked(text) {
+  const words = F.q.toLowerCase().split(/\s+/).filter(w => w && !/^from:./.test(w)).sort((a, b) => b.length - a.length); if (!words.length) return text;
+  const re = new RegExp(words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'giu'), first = text.search(re), from = first > 90 ? first - 60 : 0, cut = (from ? '…' : '') + text.slice(from, from + 260), out = []; let at = 0;
+  for (const m of cut.matchAll(re)) { out.push(cut.slice(at, m.index), h('mark', null, m[0])); at = m.index + m[0].length; } out.push(cut.slice(at)); return out;
+}
+function drawHits() {
+  const box = $('#hits'), on = !!F.list; box.hidden = !on; $('#chat').classList.toggle('finding', on); if (!on) { box.replaceChildren(); toLatest(); return; }
+  const scope = (all, t) => h('button', { type: 'button', 'aria-pressed': String(F.all === all), onclick: () => { F.all = all; find(); } }, t), when = t => new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short', ...(new Date(t).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }) + ', ' + clock(t);
+  fill(box, h('div.scope', null, h('div.seg', null, scope(false, 'This chat'), scope(true, 'Everywhere')), tap('x', 'Close the search', endFind)),
+    F.list.length ? F.list.map(m => h('button.hit', { type: 'button', onclick: () => jump(m.channel, m.id) }, face(user(m.user), 30), h('span', null, h('span.head', null, h('b', null, user(m.user).name), h('time', null, when(m.at)), F.all && chan(m.channel) && h('em', null, (chan(m.channel).kind === 'dm' ? '' : '#') + title(chan(m.channel)))), h('span.text', null, marked(m.text || m.gif?.title || m.files.map(f => f.name).join(', ') || 'GIF'))))) : h('p.hint', null, 'Nothing found. Try fewer words, or from:name to see what one person said.'),
+    F.more && h('button.btn', { type: 'button', onclick: () => find(true) }, 'Older results'));
+}
+async function jump(channel, id) {
+  if (S.here !== channel) await open(channel); if (S.here !== channel) return;
+  const r = await attempt(() => api('GET', `/channels/${channel}/messages?around=${id}`)); if (!r || S.here !== channel) return;
+  if (!r.messages.some(m => m.id === id)) return toast('That message is gone');
+  S.logs.set(channel, { list: r.messages, more: r.more, later: r.later }); endFind(); if ($('#chat').hidden) { S.chatToo = beside(true); drawStage(); }
+  stick = false; drawLog('keep'); const e = $('#log').querySelector(`.msg[data-id="${id}"]`); e.scrollIntoView({ block: 'center' }); stick = false; e.classList.add('found'); setTimeout(() => e.classList.remove('found'), 2600); toLatest();
+}
 
 // ---------- Writing ----------
 S.adding = [];
@@ -281,11 +358,12 @@ function drawComposer(keepText) {
     oninput: () => { grow(); if (Date.now() - lastTyped > 2500 && area.value) { lastTyped = Date.now(); say({ t: 'typing', channel: S.here }); } },
     onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); form.requestSubmit(); } else if (e.key === 'Escape' && (S.reply || S.editing)) { S.reply = S.editing = null; drawComposer(); } else if (e.key === 'ArrowUp' && !area.value) { const m = S.logs.get(S.here)?.list.filter(x => x.user === S.me.id).at(-1); if (m) { e.preventDefault(); S.editing = m; drawComposer(true); } } },
     onpaste: e => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); add(f); } } });
+  const type = e => { area.setRangeText(e, area.selectionStart, area.selectionEnd, 'end'); area.focus(); grow(); };
   const grow = () => { area.style.height = 'auto'; area.style.height = area.scrollHeight + 'px'; };
   const pick = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { add([...pick.files]); pick.value = ''; } });
   form.replaceChildren(...[(S.reply || S.editing) && h('div.above', null, h('span', null, S.editing ? 'Editing your message' : `Replying to ${user(S.reply.user).name}`), tap('x', 'Cancel', () => { S.reply = S.editing = null; drawComposer(); })),
     S.adding.length > 0 && h('div.adding', null, S.adding.map(f => h('div', null, h('span', null, f.name), h('span.hint', null, f.id ? '' : f.pct + '%'), tap('x', 'Remove ' + f.name, () => { f.stop?.(); S.adding = S.adding.filter(x => x !== f); drawComposer(true); })))),
-    h('div.row', null, !S.editing && [tap('paperclip', 'Add files', () => pick.click()), tap('camera', 'Record a video message', recorder)], pick, area, tap('smile-plus', 'Add an emoji', () => pickEmoji(e => { area.setRangeText(e, area.selectionStart, area.selectionEnd, 'end'); area.focus(); grow(); })), tap('send-horizontal', S.editing ? 'Save' : 'Send', null, { type: 'submit', class: 'send' }))].filter(Boolean));
+    h('div.row', null, !S.editing && [tap('paperclip', 'Add files', () => pick.click()), tap('camera', 'Record a video message', recorder)], pick, area, !S.editing && h('button.ghost.gifs', { type: 'button', title: 'Add a GIF or sticker', 'aria-label': 'Add a GIF or sticker', onclick: () => picker(type, sendGif, 'gifs') }, 'GIF'), tap('smile-plus', 'Add an emoji', () => picker(type, S.editing ? null : sendGif)), tap('send-horizontal', S.editing ? 'Save' : 'Send', null, { type: 'submit', class: 'send' }))].filter(Boolean));
   grow(); if (keepText) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
 }
 $('#composer').onsubmit = async e => {
@@ -577,7 +655,7 @@ function desktopSettings(d) {
 }
 
 // ---------- Settings ----------
-async function settings() {
+async function settings(start) {
   const me = body => attempt(async () => { await api('PATCH', '/me', body); return true; });
   let devices = await navigator.mediaDevices?.enumerateDevices().catch(() => []) || [];
   // Shows the plain microphone, before any filter, so sound leaking in from the computer is easy to see.
@@ -596,7 +674,7 @@ async function settings() {
   };
   const usual = kind => devices.find(x => x.kind === kind && x.deviceId === 'default')?.label.replace(/^[^-]*- /, '');
   const loops = /stereo mix|what u hear|wave out|loopback|monitor of|voicemeeter|vb-audio|cable output|sonar|virtual/i;
-  let page = 'you';
+  let page = typeof start === 'string' ? start : 'you';
   const d = sheet('Settings', () => {
     const picker = (label, kind, key) => { const list = devices.filter(x => x.kind === kind && x.deviceId && x.deviceId !== 'default'); return list.length > 0 && h('label', null, label, h('select', { onchange: async e => { await call.set(key, e.target.value); if (key === 'mic') { const on = ears; stopTest(); if (on) await startTest(); } d.redraw(); } }, h('option', { value: '' }, usual(kind) ? `The usual one: ${usual(kind)}` : 'The usual one'), list.map(x => h('option', { value: x.deviceId, selected: call.prefs[key] === x.deviceId }, x.label || label)))); };
     const pic = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => attempt(async () => { const up = await upload(await square(pic.files[0]), 'avatar.jpg').done; await me({ avatar: up.id }); setTimeout(d.redraw, 200); }) }), look = localStorage.getItem('look') || 'auto';
@@ -616,7 +694,8 @@ async function settings() {
       !touch && h('label', null, 'Push to talk', h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, async k => { if (k) { call.prefs.pttCode = k.code; await call.set('ptt', /^(Key|Digit)/.test(k.code) ? k.code.slice(-1) : k.label.split(' + ').pop()); useKeys(); } d.redraw(); }) }, call.prefs.ptt ? `Hold ${call.prefs.ptt}` : 'Off. Click to choose a key'), call.prefs.ptt && h('button.btn', { style: { 'margin-top': '6px' }, onclick: async () => { await call.set('ptt', ''); useKeys(); d.redraw(); } }, 'Turn off')), h('span.hint', null, desktop ? 'Works everywhere, even in a game.' : 'Only works while this window is in front. Browsers don\'t allow more.'))]],
       bell: ['Notifications', 'bell', () => [h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) S.me.notify = e.target.value; } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), desktop ? null : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.')]],
       app: [desktop ? 'Windows app' : 'App', 'download', () => [!installed() && [h('button.btn', { onclick: () => install() }, icon('download'), 'Install {{app}}')], ...desktopSettings(() => d), h('p.hint', null, `{{app}} ${S.version}`)]],
-      ...(isAdmin() && { place: ['This place', 'house', () => [h('h3', null, 'Name'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]]] }),
+      ...(isAdmin() && { place: ['This place', 'house', () => [h('h3', null, 'Name'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), h('h3', null, 'GIFs and stickers'), h('p.hint', null, 'These come from KLIPY. To get a free key: sign up at ', h('a', { href: 'https://partner.klipy.com', target: '_blank', rel: 'noopener noreferrer' }, 'partner.klipy.com'), ', add a platform under API Keys, and paste its key here. A new key allows 100 requests an hour. Ask for Production there to lift that.'),
+        h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const key = e.target.key.value.trim(); attempt(async () => { await api('PATCH', '/place', { gifKey: key }); toast(key ? 'Saved. Try the GIF button.' : 'GIFs are off'); }); } }, h('input', { name: 'key', value: S.gifKey, maxLength: 200, placeholder: 'KLIPY key', autocomplete: 'off', spellcheck: false, 'aria-label': 'KLIPY key', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Save')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]]] }),
     };
     if (page !== 'sound' && ears) stopTest();
     return [h('nav.tabs', { role: 'tablist' }, Object.entries(pages).map(([k, [name, i]]) => h('button', { role: 'tab', 'aria-selected': String(page === k), onclick: () => { page = k; d.redraw(); d.querySelector('.tabs [aria-selected=true]')?.focus(); } }, icon(i), name))), h('div.page', { role: 'tabpanel' }, pages[page][2]().flat(3).filter(x => x != null && x !== false))];
@@ -655,5 +734,4 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').the
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.channel) open(e.data.channel); });
 document.addEventListener('visibilitychange', () => { say({ t: 'visible', on: !document.hidden }); if (!document.hidden && S.here && S.me && atEnd()) seen(S.here); });
 addEventListener('hashchange', () => { if (/join=/.test(location.hash) && !S.me) gate(); });
-if (localStorage.getItem('people') !== '0' && innerWidth > 1080) $('#app').classList.add('with-people');
 start();

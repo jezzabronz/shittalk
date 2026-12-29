@@ -85,6 +85,23 @@ test('chat: send, reply, react, edit, delete, unread', async () => {
   assert.equal((await owner.call('DELETE', `/api/messages/${m.id}`)).status, 200, 'an admin can');
   assert.equal((await ann.get(`/api/channels/${text}/messages`)).messages.find(x => x.id === r.id).reply.id, 0);
 });
+test('search, history and GIFs', async () => {
+  const say = (p, t, c = text, more = {}) => p.post(`/api/channels/${c}/messages`, { text: t, ...more }), find = (p, q, more = '') => p.get('/api/search?q=' + encodeURIComponent(q) + more), texts = r => r.messages.map(m => m.text);
+  const { message: a } = await say(ann, 'The ÉCLAIR van is 100% late_again'); await say(bob, 'an éclair for me'); await say(owner, 'chatting in the call', voice);
+  assert.deepEqual(texts(await find(owner, 'éclair')), ['an éclair for me', a.text]); assert.deepEqual(texts(await find(owner, 'VAN éclair')), [a.text]); assert.deepEqual(texts(await find(owner, 'éclair from:bob')), ['an éclair for me']);
+  assert.deepEqual(texts(await find(owner, '100%')), [a.text]); assert.equal((await find(owner, 'e_a')).messages.length, 1); assert.equal((await find(owner, 'e%a')).messages.length, 0); assert.equal((await find(owner, "' OR 1=1 --")).messages.length, 0);
+  assert.equal((await find(owner, 'chatting', '&channel=' + text)).messages.length, 0); assert.equal((await find(owner, 'chatting', '&channel=' + voice)).messages.length, 1); assert.equal((await find(owner, ' ')).status, 400); assert.equal((await nobody.get('/api/search?q=van')).status, 401);
+  const { id: dm } = await ann.post('/api/dm', { user: ids.Bob }); await say(ann, 'secret eclipse', dm); assert.equal((await find(bob, 'eclipse')).messages.length, 1); assert.equal((await find(owner, 'eclipse')).messages.length, 0, 'private stays private'); assert.equal((await find(owner, 'eclipse', '&channel=' + dm)).status, 404);
+  const gif = { url: 'https://static.klipy.com/ii/a/b/cat.gif', w: 300, h: 200, title: 'Cat falls off a piano' }, { message: g } = await say(bob, '', text, { gif }); assert.deepEqual(g.gif, gif); assert.equal((await find(owner, 'piano')).messages[0].id, g.id);
+  for (const url of ['http://static.klipy.com/a.gif', 'https://evil.example/a.gif', 'https://static.klipy.com.evil.example/a', 'https://static.klipy.com:99/a', 'javascript:alert(1)', 7]) assert.equal((await say(bob, 'x', text, { gif: { ...gif, url } })).status, 400, String(url));
+  const around = await owner.get(`/api/channels/${text}/messages?around=${a.id}`); assert.ok(around.messages.some(m => m.id === a.id)); assert.equal(around.later, false); assert.ok((await owner.get(`/api/channels/${text}/messages?after=${a.id}`)).messages.every(m => m.id > a.id));
+  assert.equal((await ann.call('PATCH', '/api/place', { gifKey: 'abcdefghijk' })).status, 403); assert.equal((await owner.call('PATCH', '/api/place', { gifKey: '<script>' })).status, 400); await owner.call('PATCH', '/api/place', { gifKey: 'abcdefghijk' }); assert.equal((await bob.wait(x => x.t === 'gifs')).key, 'abcdefghijk');
+});
+test('every emoji can be used to react', async () => {
+  const all = JSON.parse(fs.readFileSync(new URL('../public/emoji.json', import.meta.url))).flatMap(e => [e[0], ...(e[3] || [])]); assert.ok(all.length > 3000, String(all.length));
+  const ok = e => e.length <= 16 && /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e.replace('ℹ', ''));   // the same rule as the server
+  assert.deepEqual(all.filter(e => !ok(e)), []);
+});
 test('private chats stay private', async () => {
   const { id } = await ann.post('/api/dm', { user: ids.Bob });
   assert.equal((await bob.post('/api/dm', { user: ids.Ann })).id, id);
