@@ -1,4 +1,5 @@
 import { makeCall } from '/call.js?v={{v}}';
+import { makeLoops, barOf } from '/loops.js?v={{v}}';
 
 // ---------- Small helpers ----------
 const $ = s => document.querySelector(s);
@@ -69,7 +70,8 @@ const S = { users: new Map(), online: new Set(), channels: [], unread: {}, voice
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 const desktop = window.desktop;   // only there in the Windows app
-const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { drawTop(); drawStage(); drawMe(); tellDesktop(); } } });
+const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { if (call.state === 'off' && loops.on) loops.stop(); loops.level(); drawTop(); drawStage(); drawMe(); tellDesktop(); } } });
+const loops = makeLoops({ say, prefs: call.prefs, call, changed: () => drawDeck() });
 let told; const tellDesktop = () => { if (!desktop) return; const now = { on: call.state === 'on', muted: call.muted, deaf: call.deaf }; if (JSON.stringify(now) !== told) { told = JSON.stringify(now); desktop.state(now); } };
 const user = id => S.users.get(id) || { id, name: 'Someone', hue: 0, role: 'member' };
 const chan = id => S.channels.find(c => c.id === id);
@@ -107,7 +109,7 @@ const heard = {
     if (first) open(first.id, !again && !asked && innerWidth <= 760); if (!again) tips();
   },
   message({ message: m }) {
-    const log = S.logs.get(m.channel); if (log && !log.list.some(x => x.id === m.id)) log.list.push(m);
+    const log = S.logs.get(m.channel); if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
     const typed = m.channel + ':' + m.user; clearTimeout(S.typing.get(typed)); S.typing.delete(typed); drawTyping();
     const looking = m.channel === S.here && !document.hidden && (!desktop || document.hasFocus()) && $('#main').offsetParent;
     if (m.user !== S.me.id) { if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!looking && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { call.blip(740, 990); const c = chan(m.channel); desktop?.popup({ title: user(m.user).name + (c && c.kind !== 'dm' ? ` in ${title(c)}` : ''), text: m.text || 'Sent a file', channel: m.channel }); } }
@@ -121,7 +123,8 @@ const heard = {
   online(m) { S.online = new Set(m.online); drawLists(); drawPeople(); },
   channels(m) { S.channels = m.channels; if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
   voice(m) { S.voices = m.voices; drawLists(); drawStage(); },
-  sounds(m) { S.sounds = m.sounds; document.querySelector('dialog.honks')?.redraw(); },
+  sounds(m) { S.sounds = m.sounds; drawDeck(); },
+  loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, clock(m) { loops.clock(m); },
   place(m) { S.place = m.name; drawLists(); },
   honk(m) { const s = S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(s.file); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
   ring(m) { if (call.channel === m.channel) return; desktop?.popup({ title: `${user(m.user).name} is calling`, text: 'Click to open the chat and answer.', channel: m.channel }); const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; call.blip(660, 880, 660, 880); },
@@ -138,7 +141,7 @@ function drawLists() {
   const inv = $('#invite'); inv.hidden = !isAdmin(); inv.title = 'Invite someone'; inv.setAttribute('aria-label', 'Invite someone'); if (!inv.firstChild) inv.append(icon('user-plus')); inv.onclick = invites;
   const row = c => {
     const n = S.unread[c.id], dm = c.kind === 'dm', inside = S.voices.filter(v => v.channel === c.id);
-    return [h('button.chan', { class: [c.id === S.here && 'here', n && 'new'].filter(Boolean).join(' '), 'aria-current': c.id === S.here ? 'page' : null, onclick: () => { open(c.id); if (c.kind === 'voice' && call.channel !== c.id && !touch) call.join(c.id); } },
+    return [h('button.chan', { class: [c.id === S.here && 'here', n && 'new', inside.length && 'busy'].filter(Boolean).join(' '), 'aria-current': c.id === S.here ? 'page' : null, onclick: () => { open(c.id); if (c.kind === 'voice' && call.channel !== c.id && !touch) call.join(c.id); } },
       dm ? face(mate(c), 28, S.online.has(mate(c).id)) : icon(c.kind === 'voice' ? 'volume-2' : 'hash'), h('span', null, title(c)), n && h('i.count', { 'aria-label': n + ' unread' }, n > 99 ? '99+' : String(n))),
     ...inside.map(v => h('div.incall', { 'data-voice': v.user }, face(user(v.user), 24), h('span', null, user(v.user).name), v.screen && icon('monitor-up'), v.video && icon('video'), v.deaf ? icon('headphone-off') : v.muted && icon('mic-off')))];
   };
@@ -249,7 +252,7 @@ function drawLog(where) {
 }
 function messageView(m, first) {
   const u = user(m.user), mine = m.user === S.me.id, c = chan(m.channel);
-  return h('article.msg', { class: [first && 'first', !mine && tagged(m.text) && 'me-tagged'].filter(Boolean).join(' '), 'data-id': m.id, onclick: e => { if (touch && !e.target.closest('a,button,img,video,audio')) { const on = e.currentTarget.classList.contains('picked'); document.querySelectorAll('.picked').forEach(x => x.classList.remove('picked')); e.currentTarget.classList.toggle('picked', !on); } } },
+  return h('article.msg', { onanimationend: e => { if (e.target === e.currentTarget) e.target.classList.remove('arrive'); }, class: [first && 'first', !mine && tagged(m.text) && 'me-tagged', S.justIn === m.id && 'arrive'].filter(Boolean).join(' '), 'data-id': m.id, onclick: e => { if (touch && !e.target.closest('a,button,img,video,audio')) { const on = e.currentTarget.classList.contains('picked'); document.querySelectorAll('.picked').forEach(x => x.classList.remove('picked')); e.currentTarget.classList.toggle('picked', !on); } } },
     first ? Object.assign(face(u, 40), { onclick: () => profile(u.id) }) : h('time', null, clock(m.at)),
     h('div.body', null, first && h('div.head', null, h('b', null, u.name), h('time', { title: new Date(m.at).toLocaleString() }, clock(m.at))),
       m.reply && h('button.quote', { onclick: () => m.reply.id && $('#log').querySelector(`[data-id="${m.reply.id}"]`)?.scrollIntoView({ block: 'center' }) }, m.reply.id ? `${user(m.reply.user).name}: ${m.reply.text || 'a file'}` : 'A deleted message'),
@@ -343,7 +346,7 @@ function drawStage() {
   const mine = call.channel === c.id, show = c.kind === 'voice' || mine; stage.hidden = !show; $('#room').classList.toggle('chat-too', show && !!S.chatToo); $('#chat').hidden = show && !S.chatToo;
   const box = $('#tiles'), bar = $('#controls'); if (!show) { box.replaceChildren(); tiles.clear(); return; }
   if (!mine || call.state === 'joining') {
-    const inside = S.voices.filter(v => v.channel === c.id); tiles.clear(); box.classList.remove('focus'); box.style.setProperty('--cols', 1);
+    const inside = S.voices.filter(v => v.channel === c.id); tiles.clear(); box.classList.remove('focus'); box.style.setProperty('--cols', 1); drawDeck();
     box.replaceChildren(h('div', { id: 'lobby' }, inside.length > 0 && h('div.faces', null, inside.map(v => face(user(v.user), 52))), h('h2', null, call.state === 'joining' && mine ? 'Joining' : inside.length ? `${inside.map(v => user(v.user).name).slice(0, 3).join(', ')}${inside.length > 3 ? ` and ${inside.length - 3} more` : ''}` : 'Nobody is in here yet'), h('button.btn.zing', { disabled: call.state === 'joining', onclick: () => call.join(c.id) }, icon('phone'), 'Join')));
     bar.replaceChildren(); return;
   }
@@ -358,7 +361,7 @@ function drawStage() {
   for (const [k, t] of tiles) if (!keys.has(k)) { t.remove(); tiles.delete(k); }
   for (const w of want) {
     let t = tiles.get(w.key); const u = user(+w.p.identity);
-    if (!t) { t = h('div.tile', { class: w.screen ? 'screen' : '', 'data-who': w.screen ? null : w.p.identity }); tiles.set(w.key, t); }
+    if (!t) { t = h('div.tile.arrive', { onanimationend: e => e.currentTarget.classList.remove('arrive'), class: w.screen ? 'screen' : '', 'data-who': w.screen ? null : w.p.identity }); tiles.set(w.key, t); }
     const muted = w.v?.muted, state = [w.track?.sid || w.track?.mediaStreamID, u.name, u.hue, u.avatar, muted, w.v?.deaf, S.big === w.key, call.back].join();
     if (t.state !== state) {
       t.state = state; const v = w.track ? t.track === w.track ? t.querySelector('video') : w.track.attach() : null; if (t.track && t.track !== w.track) t.track.detach().forEach(x => x.remove()); t.track = w.track; if (v) { v.muted = true; v.playsInline = true; }
@@ -366,27 +369,115 @@ function drawStage() {
         tap('maximize-2', w.track ? 'Full screen' : 'Make bigger', e => { e.stopPropagation(); if (w.track) (t.requestFullscreen ? document.fullscreenElement ? document.exitFullscreen() : t.requestFullscreen() : v.webkitEnterFullscreen?.()); else focusOn(w.key); }, { class: 'grow' })].filter(Boolean));
       t.classList.toggle('mirror', w.own && !w.screen && !call.back); t.onclick = () => focusOn(w.key);
     }
-    t.classList.toggle('big', S.big === w.key);
+    t.classList.toggle('big', S.big === w.key); t.style.setProperty('--hue', u.hue);
   }
   if (box.querySelector('#lobby')) box.replaceChildren();
   want.forEach((w, i) => { const t = tiles.get(w.key); if (box.children[i] !== t) box.insertBefore(t, box.children[i] || null); }); while (box.children.length > want.length) box.lastChild.remove();
-  box.classList.toggle('focus', !!S.big); shape();
+  box.classList.toggle('focus', !!S.big); box.classList.toggle('alone', want.length < 2); box.style.setProperty('--n', Math.max(1, want.length - 1)); let at = 2; for (const w of want) if (w.key !== S.big) tiles.get(w.key).style.setProperty('--at', at++); shape();
   const b = (i, label, go, cls, pressed) => h('button', { type: 'button', title: label, 'aria-label': label, class: cls || '', 'aria-pressed': pressed == null ? null : String(!!pressed), onclick: go }, icon(i));
-  const ptt = call.prefs.ptt, open = ptt && call.holding && !call.muted;
-  bar.replaceChildren(...[ptt && h('p.hold', { class: open ? 'live' : '' }, icon(open ? 'mic' : 'mic-off'), call.muted ? 'Muted' : open ? 'Talking' : `Hold ${ptt} to talk`), call.silent && h('button.btn.zing', { style: { width: 'auto' }, onclick: call.unblock }, 'Turn on sound'), b(call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', () => call.mute(), call.muted ? 'off' : '', call.muted), b(call.deaf ? 'headphone-off' : 'headphones', call.deaf ? 'Hear again' : 'Stop hearing', () => call.deafen(), call.deaf ? 'off' : '', call.deaf),
-    b(call.camera ? 'video' : 'video-off', call.camera ? 'Turn camera off' : 'Turn camera on', () => call.video(), call.camera ? 'on' : '', call.camera), touch && call.camera && b('camera', 'Switch camera', () => call.facing()), call.canShare && b(call.screen ? 'monitor-off' : 'monitor-up', call.screen ? 'Stop sharing' : 'Share your screen', () => call.screen ? call.share() : shareSheet(), call.screen ? 'on' : '', call.screen), b('megaphone', 'Soundboard', honks), b('phone-off', 'Leave', () => call.leave(), 'leave')].filter(Boolean));
+  const ptt = call.prefs.ptt, open = ptt && call.holding && !call.muted, gap = () => h('i'), deck = (k, i, label) => b(i, label, () => { S.deck = S.deck === k ? null : k; drawStage(); }, S.deck === k ? 'on' : '', S.deck === k);
+  const pill = call.hushed ? ['Recording. The call can\'t hear you.', 'circle'] : ptt && [call.muted ? 'Muted' : open ? 'Talking' : `Hold ${ptt} to talk`, open ? 'mic' : 'mic-off'];
+  fill(bar, pill && h('p.hold', { class: open && !call.hushed ? 'live' : '' }, icon(pill[1]), pill[0]), call.silent && h('button.btn.zing', { onclick: () => { call.unblock(); } }, 'Turn on sound'), h('div.dock', null, ...[
+    b(call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', () => call.mute(), 'main' + (call.muted ? ' off' : ''), call.muted), b(call.deaf ? 'headphone-off' : 'headphones', call.deaf ? 'Hear again' : 'Stop hearing', () => call.deafen(), call.deaf ? 'off' : '', call.deaf), gap(),
+    b(call.camera ? 'video' : 'video-off', call.camera ? 'Turn camera off' : 'Turn camera on', () => call.video(), call.camera ? 'on' : '', call.camera), touch && call.camera && b('camera', 'Switch camera', () => call.facing()), call.canShare && b(call.screen ? 'monitor-off' : 'monitor-up', call.screen ? 'Stop sharing' : 'Share your screen', () => call.screen ? call.share() : shareSheet(), call.screen ? 'on' : '', call.screen), gap(),
+    deck('sounds', 'megaphone', 'Soundboard'), deck('loops', 'repeat', 'Loops'), gap(), b('phone-off', 'Leave', () => call.leave(), 'leave')].filter(Boolean)));
+  drawDeck();
   if (call.state === 'reconnecting') bar.prepend(h('span.hint', { style: { 'align-self': 'center' } }, 'Reconnecting'));
   talking();
 }
 function focusOn(k) { S.big = S.big === k ? null : k; tiles.forEach(t => { t.state = ''; }); drawStage(); }
-function shape() { const box = $('#tiles'), n = tiles.size; if (!n) return; let best = 1, most = 0; for (let c = 1; c <= n; c++) { const w = box.clientWidth / c, r = box.clientHeight / Math.ceil(n / c), a = Math.min(w, r * 1.6) * Math.min(r, w); if (a > most) { most = a; best = c; } } box.style.setProperty('--cols', best); }
+function shape() { const box = $('#tiles'), n = tiles.size; if (!n) return; let best = 1, most = 0; for (let c = 1; c <= n; c++) { const w = box.clientWidth / c, r = box.clientHeight / Math.ceil(n / c), a = Math.min(w, r * 1.6) * Math.min(r, w); if (a > most) { most = a; best = c; } } box.style.setProperty('--cols', best);
+  // Centre a last row that isn't full.
+  const over = n % best, first = n - over; [...box.children].forEach((t, i) => { if (over && i === first) t.style.setProperty('--from', best - over + 1); else t.style.removeProperty('--from'); }); }
 new ResizeObserver(shape).observe($('#tiles'));
 function talking() { const on = new Set((call.room?.activeSpeakers || []).map(p => p.identity)); document.querySelectorAll('[data-who],[data-voice]').forEach(e => e.classList.toggle('talking', on.has(e.dataset.who || e.dataset.voice))); }
 
-function honks() {
-  sheet('Soundboard', d => [h('p.hint', null, call.state === 'on' ? 'Everyone in the call hears these.' : 'Join a call to play these to people.'),
-    h('div.pads', null, S.sounds.map(s => h('div.padbox', null, h('button.pad', { onclick: () => call.state === 'on' ? say({ t: 'honk', sound: s.id }) : call.honk(s.file) }, h('i', null, s.emoji), s.name), (s.user === S.me.id || isAdmin()) && tap('x', 'Delete ' + s.name, async () => { if (await sure(`Delete ${s.name}?`, 'It disappears for everyone.', 'Delete')) attempt(() => api('DELETE', '/sounds/' + s.id)); })))),
-    h('label', null, 'Volume, for you', h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.prefs.honks ?? .6, onchange: e => call.set('honks', +e.target.value) })), h('button.btn', { onclick: newSound }, icon('plus'), 'Add a sound')], 'wide honks');
+// How loudly each person is talking, for the glow behind them.
+setInterval(() => { if (call.state !== 'on' || document.hidden) return; for (const p of [call.room.localParticipant, ...call.room.remoteParticipants.values()]) { const t = tiles.get(p.identity), l = p.isSpeaking ? Math.min(1, .25 + p.audioLevel * 1.6) : 0; if (t && t.loud !== l) { t.loud = l; t.style.setProperty('--loud', l.toFixed(2)); } } }, 120);
+
+// ---------- The drawer: sounds and loops ----------
+let dragging = false;
+$('#deck').addEventListener('pointerdown', e => { if (e.target.type === 'range') dragging = true; });
+for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { if (dragging) { dragging = false; setTimeout(drawDeck, 150); } });
+function drawDeck() {
+  const box = $('#deck'), show = !!S.deck && call.state !== 'off' && call.state !== 'joining' && call.channel === S.here; if (box.hidden === show) box.hidden = !show;
+  if (!show) return box.replaceChildren(); if (dragging) return;
+  const tab = (k, t) => h('button', { 'aria-pressed': String(S.deck === k), 'data-k': k, onclick: () => { S.deck = k; drawStage(); } }, t), mine = S.deck === 'sounds' ? 'honks' : 'loops', focus = document.activeElement?.dataset?.k, top = box.querySelector('.deckbody')?.scrollTop;
+  fill(box, h('header', null, h('div.seg', null, tab('sounds', 'Sounds'), tab('loops', 'Loops')), h('span.space'),
+    h('label.mini', { title: 'Volume, for you' }, icon('volume-2'), h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.prefs[mine] ?? (mine === 'honks' ? .6 : .7), 'aria-label': 'Volume, for you', oninput: e => { call.set(mine, +e.target.value); loops.level(); } })), tap('x', 'Close', () => { S.deck = null; drawStage(); })),
+    h('div.deckbody', null, S.deck === 'sounds' ? soundsView() : loopsView()));
+  box.querySelector('.deckbody').scrollTop = top || 0; if (focus) box.querySelector(`[data-k="${focus}"]`)?.focus({ preventScroll: true });
+  if (S.deck === 'loops') { box.querySelectorAll('canvas').forEach(c => { const p = loops.state?.pads.find(x => x.id === +c.dataset.pad); if (p) wave(c, loops.sound(p)); }); animate(); }
+}
+const soundsView = () => h('div.pads', null, S.sounds.map(s => h('div.padbox', null, h('button.pad', { 'data-k': 's' + s.id, onclick: () => say({ t: 'honk', sound: s.id }) }, h('i', null, s.emoji), s.name), (s.user === S.me.id || isAdmin()) && tap('x', 'Delete ' + s.name, async () => { if (await sure(`Delete ${s.name}?`, 'It disappears for everyone.', 'Delete')) attempt(() => api('DELETE', '/sounds/' + s.id)); }))), h('button.pad', { onclick: newSound }, icon('plus'), 'Add a sound'));
+let lastSent = 0, sendLater;
+const gently = m => { clearTimeout(sendLater); const go = () => { lastSent = Date.now(); say(m); }, left = 130 - (Date.now() - lastSent); if (left <= 0) go(); else sendLater = setTimeout(go, left); };
+const lengthOf = p => p.bars ? `${p.bars} bar${p.bars > 1 ? 's' : ''}` : 'plays once';
+function loopsView() {
+  const l = loops.state; if (!l) return h('p.hint', null, 'One moment.');
+  const number = h('output', null, String(l.bpm)), going = l.pads.some(p => p.live);
+  return [h('div.desk', null, h('div.beats', { 'aria-hidden': 'true' }, [0, 1, 2, 3].map(() => h('i'))),
+    h('label', { title: 'Beats a minute. Recordings change pitch with it, like a record.' }, 'Speed', h('input', { type: 'range', min: 60, max: 180, step: 1, value: l.bpm, 'data-k': 'bpm', oninput: e => { number.textContent = e.target.value; }, onchange: e => say({ t: 'tempo', bpm: +e.target.value }) }), number),
+    going && h('button.btn', { 'data-k': 'quiet', onclick: () => say({ t: 'quiet' }) }, icon('square'), 'Stop all'), l.pads.some(p => p.live && p.bars) && h('button.btn', { 'data-k': 'mix', onclick: saveMix }, icon('download'), 'Download the mix')),
+    h('div.loops', null, Array.from({ length: 8 }, (_, slot) => { const p = l.pads.find(x => x.slot === slot); return p ? padView(p) : h('button.blank', { 'data-k': 'slot' + slot, onclick: () => recordPad(slot) }, icon('circle'), 'Record'); })),
+    h('p.hint', null, 'Everyone in the call hears these and can play along. They disappear an hour after the last person leaves.')];
+}
+function padView(p) {
+  const u = user(p.user);
+  return h('div.loop', { class: [p.live && 'live', loops.waiting(p) && 'waiting'].filter(Boolean).join(' '), 'data-pad': p.id, style: { '--hue': u.hue } },
+    h('button', { 'data-k': 'p' + p.id, 'aria-pressed': p.bars ? String(p.live) : null, 'aria-label': `${p.name}, ${p.bars ? p.live ? 'stop' : 'play' : 'play once'}`, onclick: () => say({ t: 'pad', id: p.id, live: !p.live }) }, h('b', null, p.name), h('small', null, `${lengthOf(p)}, ${p.user === S.me.id ? 'you' : u.name}`)),
+    h('canvas', { width: 300, height: 44, 'data-pad': p.id }), h('input', { type: 'range', min: 0, max: 1, step: .02, value: p.volume, 'data-k': 'v' + p.id, 'aria-label': `Volume of ${p.name}, for everyone`, title: 'Volume, for everyone', oninput: e => gently({ t: 'volume', id: p.id, volume: +e.target.value }) }),
+    tap('ellipsis', `More for ${p.name}`, () => padSheet(p.id)), h('span.head'));
+}
+function padSheet(id) {
+  const p = loops.state?.pads.find(x => x.id === id); if (!p) return;
+  const d = sheet(p.name, () => [h('p.hint', null, `Recorded by ${user(p.user).name}, ${lengthOf(p)}.`),
+    h('form', { style: { display: 'grid', gap: '14px' }, onsubmit: e => { e.preventDefault(); const f = e.target; attempt(async () => { await api('POST', `/pads/${id}/keep`, { name: f.name.value, emoji: f.emoji.value }); toast('Saved to the soundboard'); d.close(); }); } }, h('h3', null, 'Keep it on the soundboard'), h('label', null, 'Name', h('input', { name: 'name', value: p.name, required: true, maxLength: 24 })), h('label', null, 'Emoji', h('input', { name: 'emoji', value: '🔁', required: true, maxLength: 16 })), h('button.btn.zing', null, 'Save')),
+    h('div.line', null, h('a.btn', { href: '/files/' + p.file, download: p.name + '.wav' }, icon('download'), 'Download'), (p.user === S.me.id || isAdmin()) && h('button.btn.stop', { onclick: () => attempt(async () => { await api('DELETE', '/pads/' + id); d.close(); }) }, icon('trash-2'), 'Delete'))]);
+}
+const saveMix = () => attempt(async () => { const f = await loops.mixdown(); if (!f) return; const url = URL.createObjectURL(f), a = h('a', { href: url, download: `${S.place} mix.wav`.replace(/[\\/:*?"<>|]/g, '') }); a.click(); setTimeout(() => URL.revokeObjectURL(url), 60_000); });
+function wave(c, buffer) {
+  const g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); if (!buffer) return;
+  const d = buffer.getChannelData(0), n = c.width / 5 | 0, step = d.length / n; g.fillStyle = getComputedStyle(c).color;
+  for (let i = 0; i < n; i++) { let top = 0; for (let k = i * step | 0, e = (i + 1) * step; k < e; k += 7) top = Math.max(top, Math.abs(d[k])); const tall = Math.max(3, top * c.height); g.beginPath(); g.roundRect(i * 5, (c.height - tall) / 2, 3, tall, 1.5); g.fill(); }
+}
+let moving;
+function animate() {
+  if (moving) return; moving = true;
+  const step = () => {
+    const box = $('#deck'); if (box.hidden || S.deck !== 'loops' || !loops.state) { moving = false; return; }
+    const b = loops.beat(); box.querySelectorAll('.beats i').forEach((e, i) => e.classList.toggle('now', b?.beat === i));
+    for (const e of box.querySelectorAll('.loop')) { const p = loops.state.pads.find(x => x.id === +e.dataset.pad); if (!p) continue; e.lastChild.style.transform = `scaleX(${loops.progress(p) ?? 0})`; e.classList.toggle('waiting', loops.waiting(p)); }
+    requestAnimationFrame(step);
+  }; requestAnimationFrame(step);
+}
+function recordPad(slot) {
+  let bars = call.prefs.loopBars ?? 2, step = 'ready', job, info, take, made, nudge = call.prefs.loopNudge || 0, frame, name = '';
+  const hear = () => { made = loops.finish(take, nudge); loops.preview(made); };
+  const d = sheet('New pad', () => {
+    if (step === 'busy') return [h('div.counting', { class: info?.step === 'rec' ? 'rec' : '' }, h('strong', null, info ? '' : 'Get ready'), h('div.bar', null, h('i'))), h('div.line', null, info?.step === 'rec' && !bars && h('button.btn.zing', { onclick: () => job.stop() }, icon('square'), 'Done'), h('button.btn', { onclick: () => job.cancel() }, 'Cancel'))];
+    if (step === 'done') return [h('canvas.wave', { width: 860, height: 172 }), made.quiet && h('p.bad', null, 'That is very quiet. Is the right microphone chosen in Settings?'), h('p.hint', null, bars || take.borrowed ? 'Only you can hear this, over whatever is playing. Everyone else hears it once you add it.' : 'Only you can hear this until you add it.'),
+      take.bars > 0 && !take.borrowed && h('label', null, 'Timing', h('input', { type: 'range', min: -200, max: 200, step: 5, value: nudge, onchange: e => { nudge = +e.target.value; call.set('loopNudge', nudge); hear(); d.redraw(); } }), h('span.hint', null, nudge ? `Moved ${Math.abs(nudge)} ms ${nudge > 0 ? 'earlier' : 'later'}. This is remembered.` : 'If it sounds late, slide right. If early, slide left.')),
+      h('form', { style: { display: 'grid', gap: '16px' }, onsubmit: e => { e.preventDefault(); const f = e.target, b = f.querySelector('.zing'); name = f.name.value; b.disabled = true; attempt(async () => { const up = await upload(loops.wav(made.buffer), name + '.wav').done; await api('POST', `/channels/${call.channel}/pads`, { file: up.id, name, bars: made.bars, bpm: made.bpm, slot }); d.close(); }).then(() => { b.disabled = false; }); } }, h('label', null, 'Name', h('input', { name: 'name', required: true, maxLength: 24, value: name, placeholder: 'Beatbox', oninput: e => { name = e.target.value; } })),
+        h('div.line', null, h('button.btn.zing', null, 'Add it'), !take.bars && h('button.btn', { type: 'button', onclick: hear }, icon('play'), 'Play'), h('button.btn', { type: 'button', onclick: () => { loops.preview(null); step = 'ready'; d.redraw(); } }, 'Again')))];
+    return [h('div.lengths', null, [[0, 'Snippet', 'plays once'], [1, '1 bar', 'loops'], [2, '2 bars', 'loops'], [4, '4 bars', 'loops']].map(([n, t, s]) => h('button', { 'aria-pressed': String(bars === n), onclick: () => { bars = n; call.set('loopBars', n); d.redraw(); } }, t, h('small', null, s)))),
+      h('p.hint', null, bars ? `You get a count of four, then ${(bars * barOf(loops.state?.bpm || 96) / 1000).toFixed(1)} seconds to make a noise. Wear headphones, or your microphone records the loops too.` : 'Up to ten seconds, no count. Silence at both ends is trimmed off.'),
+      bars > 0 && h('label.tick', null, h('input', { type: 'checkbox', checked: !!call.prefs.loopTicks, onchange: e => call.set('loopTicks', e.target.checked) }), 'Keep clicking while I record'), h('button.btn.zing', { onclick: go }, icon('circle'), 'Record'),
+      S.sounds.length > 0 && h('label', null, 'Or loop something from the soundboard', h('select', { onchange: e => { const s = S.sounds.find(x => x.id === +e.target.value); if (s) attempt(async () => { take = await loops.borrow(s.file); name = s.name; hear(); step = 'done'; d.redraw(); }); } }, h('option', { value: '' }, 'Choose a sound'), S.sounds.map(s => h('option', { value: s.id }, `${s.emoji} ${s.name}`))))];
+  }, 'recorder');
+  const redraw = d.redraw; d.redraw = () => { redraw(); const c = d.querySelector('.wave'); if (c) wave(c, made.buffer); };
+  async function go() {
+    step = 'busy'; info = null; d.redraw(); let shown;
+    job = loops.record({ bars, ticks: !!call.prefs.loopTicks, tell: i => { info = i; d.redraw(); const paint = () => {
+      const now = loops.now(), big = d.querySelector('.counting strong'), fillBar = d.querySelector('.counting .bar i'); if (step !== 'busy' || !d.open || !big) return;
+      if (info.step === 'count' && now >= info.start) { info.step = 'rec'; d.redraw(); } else if (info.step === 'count') { const left = Math.ceil((info.start - now) / info.beat), text = left > 4 ? 'Get ready' : String(5 - left); if (shown !== text) big.textContent = shown = text; big.style.setProperty('font-size', left > 4 ? '27px' : ''); }
+      else { big.textContent = 'Recording'; fillBar.style.transform = `scaleX(${Math.min(1, (now - info.from) / info.long)})`; }
+      frame = requestAnimationFrame(paint); }; frame = requestAnimationFrame(paint); } });
+    drawStage();
+    try { take = await job.ready; if (!d.open) return; if (take) { hear(); step = 'done'; } else step = 'ready'; } catch (e) { console.error(e); step = 'ready'; toast(e.name === 'NotAllowedError' ? 'Your browser is blocking the microphone' : 'Could not record. Is something else using the microphone?'); }
+    job = null; if (d.open) d.redraw(); drawStage();
+  }
+  d.done = () => { job?.cancel(); cancelAnimationFrame(frame); loops.preview(null); };
 }
 function newSound() {
   const d = sheet('Add a sound', () => h('form', { style: { display: 'grid', gap: '16px' }, onsubmit: e => { e.preventDefault(); const f = e.target, file = f.file.files[0]; if (file.size > S.maxSound) return toast(`Sounds can be ${Math.round(S.maxSound / 1048576)} MB at most`); attempt(async () => { const up = await upload(file, file.name).done; await api('POST', '/sounds', { name: f.name.value, emoji: f.emoji.value, file: up.id }); d.close(); }); } },
@@ -471,8 +562,8 @@ function nextKey(button, done) {
 function desktopSettings(d) {
   if (!desktop) return [];
   const row = (what, label) => h('label', null, label, h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, k => { if (k) { hotkeys[what] = k; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); } d().redraw(); }) }, hotkeys[what]?.label || 'Off. Click to choose a key'), hotkeys[what] && h('button.btn', { style: { 'margin-top': '6px' }, onclick: () => { delete hotkeys[what]; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); d().redraw(); } }, 'Turn off')));
-  const tick = (key, label) => { const box = h('input', { type: 'checkbox', style: { width: 'auto' }, onchange: () => desktop.settings({ [key]: box.checked }) }); desktop.settings().then(s => { box.checked = s[key]; }); return h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, box, label); };
-  return [h('h3', null, 'Windows app'), row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows')];
+  const tick = (key, label) => { const box = h('input', { type: 'checkbox', onchange: () => desktop.settings({ [key]: box.checked }) }); desktop.settings().then(s => { box.checked = s[key]; }); return h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, box, label); };
+  return [row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows')];
 }
 
 // ---------- Settings ----------
@@ -495,28 +586,31 @@ async function settings() {
   };
   const usual = kind => devices.find(x => x.kind === kind && x.deviceId === 'default')?.label.replace(/^[^-]*- /, '');
   const loops = /stereo mix|what u hear|wave out|loopback|monitor of|voicemeeter|vb-audio|cable output|sonar|virtual/i;
+  let page = 'you';
   const d = sheet('Settings', () => {
     const picker = (label, kind, key) => { const list = devices.filter(x => x.kind === kind && x.deviceId && x.deviceId !== 'default'); return list.length > 0 && h('label', null, label, h('select', { onchange: async e => { await call.set(key, e.target.value); if (key === 'mic') { const on = ears; stopTest(); if (on) await startTest(); } d.redraw(); } }, h('option', { value: '' }, usual(kind) ? `The usual one: ${usual(kind)}` : 'The usual one'), list.map(x => h('option', { value: x.deviceId, selected: call.prefs[key] === x.deviceId }, x.label || label)))); };
     const pic = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => attempt(async () => { const up = await upload(await square(pic.files[0]), 'avatar.jpg').done; await me({ avatar: up.id }); setTimeout(d.redraw, 200); }) }), look = localStorage.getItem('look') || 'auto';
     const banned = [...S.users.values()].filter(u => u.banned);
-    return [h('h3', null, 'You'), h('div.line', null, face(S.me, 64), h('button.btn', { onclick: () => pic.click() }, 'Change picture'), S.me.avatar && h('button.btn', { onclick: async () => { await me({ avatar: null }); setTimeout(d.redraw, 200); } }, 'Remove'), pic),
+    const pages = {
+      you: ['You', 'user', () => [h('div.line', null, face(S.me, 64), h('button.btn', { onclick: () => pic.click() }, 'Change picture'), S.me.avatar && h('button.btn', { onclick: async () => { await me({ avatar: null }); setTimeout(d.redraw, 200); } }, 'Remove'), pic),
       !S.me.avatar && h('label', null, 'Your colour', h('input', { type: 'range', min: 0, max: 359, value: S.me.hue, oninput: e => d.querySelector('.face').style.setProperty('--hue', e.target.value), onchange: e => me({ hue: +e.target.value }) })),
-      h('h3', null, 'Look'), h('div.looks', null, [['auto', 'Match device', 'var(--raise)', 'var(--ink)'], ['dark', 'Dark', '#17181b', '#f1f1ee'], ['light', 'Light', '#f7efdd', '#29221a'], ['brown', 'Brown', '#2a1c15', '#f8ede2']].map(([k, t, bg, ink]) => h('button', { 'aria-pressed': String(look === k), style: { background: bg, color: ink }, onclick: () => { localStorage.setItem('look', k); window.setLook(); d.redraw(); } }, t))),
-      h('h3', null, 'Sound and video'), picker('Microphone', 'audioinput', 'mic'),
+        h('h3', null, 'Password'), h('form', { style: { display: 'grid', gap: '12px' }, onsubmit: async e => { e.preventDefault(); const f = e.target; if (await me({ old: f.old.value, password: f.fresh.value })) { f.reset(); toast('Password changed. Your other devices were signed out.'); } } }, h('input', { type: 'text', autocomplete: 'username', value: S.me.name, hidden: true, readOnly: true }), h('label', null, 'Current password', h('input', { name: 'old', type: 'password', required: true, autocomplete: 'current-password' })), h('label', null, 'New password', h('input', { name: 'fresh', type: 'password', required: true, minLength: 10, autocomplete: 'new-password' })), h('button.btn', null, 'Change password')), h('h3', null, 'Leaving'), h('div.line', null, h('button.btn', { onclick: async () => { dead = true; if (call.state !== 'off') await call.leave(); await unpush(); await attempt(() => api('POST', '/logout')); location.reload(); } }, 'Sign out'))]],
+      look: ['Look', 'palette', () => [h('div.looks', null, [['auto', 'Match device', 'var(--raise)', 'var(--ink)'], ['dark', 'Dark', '#17181b', '#f1f1ee'], ['light', 'Light', '#f7efdd', '#29221a'], ['brown', 'Brown', '#2a1c15', '#f8ede2']].map(([k, t, bg, ink]) => h('button', { 'aria-pressed': String(look === k), style: { background: bg, color: ink }, onclick: () => { localStorage.setItem('look', k); window.setLook(); d.redraw(); drawDeck(); } }, t)))]],
+      sound: ['Sound and video', 'mic', () => [picker('Microphone', 'audioinput', 'mic'),
       loops.test(devices.find(x => x.kind === 'audioinput' && x.deviceId === (call.prefs.mic || 'default'))?.label || '') && h('p.hint', { style: { color: 'var(--stop)' } }, 'This one may carry your computer\'s sound as well as your voice. Pick your headset by name instead.'),
       navigator.mediaDevices && (ears ? h('div', { style: { display: 'grid', gap: '6px' } }, bar, using, h('p.hint', null, 'Stay quiet and play some music on this device. If the bar jumps with the music, this microphone is picking up your computer\'s sound, and so is everyone in your calls.'), h('button.btn', { onclick: () => { stopTest(); d.redraw(); } }, 'Stop test')) : h('button.btn', { onclick: startTest }, icon('mic'), 'Test microphone')),
       picker('Camera', 'videoinput', 'camera'), 'setSinkId' in Audio.prototype && picker('Speakers', 'audiooutput', 'speaker'),
       !devices.some(x => x.label) && navigator.mediaDevices && h('button.btn', { onclick: async () => { try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); devices = await navigator.mediaDevices.enumerateDevices(); d.redraw(); } catch { toast('Your browser is blocking the microphone, or there isn\'t one'); } } }, 'Choose microphone and camera'),
       h('label', null, 'Background noise', h('select', { onchange: e => { call.set('noise', e.target.value); d.redraw(); } }, [['strong', 'Remove as much as possible'], ['standard', 'Remove a little'], ['off', 'Leave it in, for music']].map(([v, t]) => h('option', { value: v, selected: (call.prefs.noise || 'strong') === v }, t))), h('span.hint', null, 'If others hear themselves when you are in a call, your microphone is picking up your speakers. Wear headphones.')),
-      (call.prefs.noise || 'strong') !== 'off' && h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, h('input', { type: 'checkbox', checked: call.prefs.boost !== false, style: { width: 'auto' }, onchange: e => call.set('boost', e.target.checked) }), 'Turn my voice up when it\'s quiet (also turns up anything leaking in)'),
-      !touch && h('label', null, 'Push to talk', h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, async k => { if (k) { call.prefs.pttCode = k.code; await call.set('ptt', /^(Key|Digit)/.test(k.code) ? k.code.slice(-1) : k.label.split(' + ').pop()); useKeys(); } d.redraw(); }) }, call.prefs.ptt ? `Hold ${call.prefs.ptt}` : 'Off. Click to choose a key'), call.prefs.ptt && h('button.btn', { style: { 'margin-top': '6px' }, onclick: async () => { await call.set('ptt', ''); useKeys(); d.redraw(); } }, 'Turn off')), h('span.hint', null, desktop ? 'Works everywhere, even in a game.' : 'Only works while this window is in front. Browsers don\'t allow more.')),
-      ...desktopSettings(() => d),
-      h('h3', null, 'Notifications'), h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) S.me.notify = e.target.value; } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), desktop ? null : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.'),
-      !installed() && [h('h3', null, 'App'), h('button.btn', { onclick: () => install() }, icon('download'), 'Install {{app}}')],
-      h('h3', null, 'Password'), h('form', { style: { display: 'grid', gap: '12px' }, onsubmit: async e => { e.preventDefault(); const f = e.target; if (await me({ old: f.old.value, password: f.fresh.value })) { f.reset(); toast('Password changed. Your other devices were signed out.'); } } }, h('input', { type: 'text', autocomplete: 'username', value: S.me.name, hidden: true, readOnly: true }), h('label', null, 'Current password', h('input', { name: 'old', type: 'password', required: true, autocomplete: 'current-password' })), h('label', null, 'New password', h('input', { name: 'fresh', type: 'password', required: true, minLength: 10, autocomplete: 'new-password' })), h('button.btn', null, 'Change password')),
-      isAdmin() && [h('h3', null, 'This place'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]],
-      h('div.line', null, h('button.btn', { onclick: async () => { dead = true; if (call.state !== 'off') await call.leave(); await unpush(); await attempt(() => api('POST', '/logout')); location.reload(); } }, 'Sign out'), h('span.hint', null, `{{app}} ${S.version}`))].flat(3);
-  }, 'wide');
+      (call.prefs.noise || 'strong') !== 'off' && h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, h('input', { type: 'checkbox', checked: call.prefs.boost !== false, onchange: e => call.set('boost', e.target.checked) }), 'Turn my voice up when it\'s quiet (also turns up anything leaking in)'),
+      !touch && h('label', null, 'Push to talk', h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, async k => { if (k) { call.prefs.pttCode = k.code; await call.set('ptt', /^(Key|Digit)/.test(k.code) ? k.code.slice(-1) : k.label.split(' + ').pop()); useKeys(); } d.redraw(); }) }, call.prefs.ptt ? `Hold ${call.prefs.ptt}` : 'Off. Click to choose a key'), call.prefs.ptt && h('button.btn', { style: { 'margin-top': '6px' }, onclick: async () => { await call.set('ptt', ''); useKeys(); d.redraw(); } }, 'Turn off')), h('span.hint', null, desktop ? 'Works everywhere, even in a game.' : 'Only works while this window is in front. Browsers don\'t allow more.'))]],
+      bell: ['Notifications', 'bell', () => [h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) S.me.notify = e.target.value; } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), desktop ? null : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.')]],
+      app: [desktop ? 'Windows app' : 'App', 'download', () => [!installed() && [h('button.btn', { onclick: () => install() }, icon('download'), 'Install {{app}}')], ...desktopSettings(() => d), h('p.hint', null, `{{app}} ${S.version}`)]],
+      ...(isAdmin() && { place: ['This place', 'house', () => [h('h3', null, 'Name'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]]] }),
+    };
+    if (page !== 'sound' && ears) stopTest();
+    return [h('nav.tabs', { role: 'tablist' }, Object.entries(pages).map(([k, [name, i]]) => h('button', { role: 'tab', 'aria-selected': String(page === k), onclick: () => { page = k; d.redraw(); d.querySelector('.tabs [aria-selected=true]')?.focus(); } }, icon(i), name))), h('div.page', { role: 'tabpanel' }, pages[page][2]().flat(3).filter(x => x != null && x !== false))];
+  }, 'settings');
   d.done = stopTest;
 }
 /** Shrinks a picture to a small square before it is uploaded. */

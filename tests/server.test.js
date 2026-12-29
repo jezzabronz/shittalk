@@ -38,7 +38,7 @@ const rest = (ms = 150) => new Promise(r => setTimeout(r, ms));
 let ids, text, voice;
 
 before(async () => {
-  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, LIVEKIT_URL: 'http://127.0.0.1:1', MAX_UPLOAD_MB: '1' } });
+  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, LIVEKIT_URL: 'http://127.0.0.1:1', MAX_UPLOAD_MB: '1', LOOPS_KEPT_MS: '700' } });
   proc.stdout.on('data', d => { out += d; }); proc.stderr.on('data', d => { out += d; });
   for (let i = 0; i < 200 && !/join=/.test(out); i++) await rest(25);
   const first = code(out);
@@ -127,6 +127,43 @@ test('calls: only for voice channels, one per person, with sounds', async () => 
   ann2.say({ t: 'honk', sound: sounds[0].id }); await bob.wait(x => x.t === 'honk' && x.user === ids.Ann); assert.ok(!owner.got.some(x => x.t === 'honk'), 'not in the call');
   for (let i = 0; i < 12; i++) ann2.say({ t: 'honk', sound: sounds[0].id }); await ann2.wait(x => x.t === 'error');
   ann2.ws.close(); await owner.wait(x => x.t === 'voice' && x.voices.length === 1);
+});
+test('loops: on the beat, only for the call, and gone after everyone leaves', async () => {
+  const wav = (p, n = 1000) => p.call('POST', '/api/files?name=a.wav', new Uint8Array(n).fill(3), { 'content-type': 'audio/wav' });
+  const last = (p, ok = () => true) => p.got.filter(x => x.t === 'loop' && ok(x)).at(-1);
+  for (const p of [ann, bob, owner]) { p.ws.close(); await rest(30); await p.live(); }
+  const f = await wav(ann), body = { file: f.id, name: 'Boots', bars: 2, bpm: 120 };
+  assert.equal((await ann.post(`/api/channels/${voice}/pads`, body)).status, 400, 'not in the call');
+  ann.say({ t: 'voice', channel: voice }); bob.say({ t: 'voice', channel: voice }); await bob.wait(x => x.t === 'loop'); await ann.wait(x => x.t === 'loop');
+  ann.say({ t: 'tempo', bpm: 120 }); await bob.wait(x => x.t === 'loop' && x.bpm === 120);
+  for (const bad of [{ bars: 3 }, { bpm: 500 }, { name: '' }]) assert.equal((await ann.post(`/api/channels/${voice}/pads`, { ...body, ...bad })).status, 400);
+  assert.equal((await ann.post(`/api/channels/${voice}/pads`, body)).status, 200);
+  const a = await bob.wait(x => x.t === 'loop' && x.pads.length === 1), p = a.pads[0]; assert.ok(p.live); assert.equal(p.at, a.start, 'the first pad starts the beat');
+  assert.equal((await bob.get('/files/' + f.id)).status, 200);
+  await ann.post(`/api/channels/${voice}/pads`, { ...body, file: (await wav(ann)).id, name: 'Cats', bars: 1 }); await rest();
+  const b = last(bob), q = b.pads[1]; assert.equal(b.start, a.start); const off = (q.at - b.start) / 2000; assert.ok(Math.abs(off - Math.round(off)) < 1e-6 && off >= 1, 'the second waits for a bar');
+  bob.say({ t: 'tempo', bpm: 90 }); await rest(); const c = last(ann); assert.equal(c.bpm, 90); const at = c.pads[0].at, bar = 240000 / 90; assert.equal(c.pads[1].at, at);
+  assert.ok(Math.abs((at - b.start) / 2000 - (at - c.start) / bar) < 1e-3, 'still the same bar after a change of speed');
+  bob.say({ t: 'pad', id: p.id, live: false }); bob.say({ t: 'volume', id: p.id, volume: 9 }); bob.say({ t: 'tempo', bpm: 9999 }); await rest();
+  assert.equal(last(ann).pads[0].live, false); assert.equal(last(ann).pads[0].volume, 1); assert.equal(last(ann).bpm, 90);
+  owner.say({ t: 'pad', id: p.id, live: true }); await rest(); assert.equal(last(ann).pads[0].live, false, 'not in the call'); assert.ok(!last(owner));
+  const before = bob.got.length; bob.say({ t: 'clock', sent: 5 }); assert.equal((await bob.wait(x => x.t === 'clock')).sent, 5); assert.ok(before);
+  await ann.post(`/api/channels/${voice}/pads`, { ...body, file: (await wav(ann)).id, name: 'Burp', bars: 0 }); await rest(); const s = last(bob).pads[2]; assert.equal(s.live, false);
+  bob.say({ t: 'pad', id: s.id }); const hit = await ann.wait(x => x.t === 'hit'); assert.equal(hit.id, s.id);
+  assert.equal((await ann.post(`/api/pads/${s.id}/keep`, { name: 'Burp' })).status, 200); const kept = (await bob.wait(x => x.t === 'sounds' && x.sounds.some(y => y.name === 'Burp'))).sounds.find(y => y.name === 'Burp');
+  assert.equal((await bob.call('DELETE', `/api/pads/${s.id}`)).status, 403, 'not his');
+  assert.equal((await ann.call('DELETE', `/api/pads/${s.id}`)).status, 200); assert.equal((await bob.get('/files/' + kept.file)).status, 200, 'the kept copy stays');
+  for (let i = 0; i < 6; i++) assert.equal((await ann.post(`/api/channels/${voice}/pads`, { ...body, file: (await wav(ann)).id })).status, 200);
+  assert.equal((await ann.post(`/api/channels/${voice}/pads`, { ...body, file: (await wav(ann)).id })).status, 400, 'full');
+  bob.say({ t: 'quiet' }); await rest(); assert.ok(last(ann).pads.every(x => !x.live));
+  const { id: dm } = await ann.post('/api/dm', { user: ids.Bob }); ann.say({ t: 'voice', channel: dm }); await ann.wait(x => x.t === 'loop' && x.channel === dm); const g = await wav(ann);
+  assert.equal((await ann.post(`/api/channels/${dm}/pads`, { ...body, file: g.id })).status, 200); assert.equal((await bob.get('/files/' + g.id)).status, 200); assert.equal((await owner.get('/files/' + g.id)).status, 404, 'private');
+  ann.say({ t: 'voice', channel: null }); bob.say({ t: 'voice', channel: null }); await rest(2600);
+  assert.equal((await bob.get('/files/' + f.id)).status, 404, 'cleared'); assert.ok(!fs.existsSync(path.join(dir, 'files', f.id)));
+});
+test('people get colours that are easy to tell apart', async () => {
+  const hues = (await owner.wait(x => x.t === 'ready')).users.map(u => u.hue);
+  for (const a of hues) for (const b of hues) if (a !== b) assert.ok(Math.min(Math.abs(a - b), 360 - Math.abs(a - b)) > 60, hues.join()); assert.equal(new Set(hues).size, 3);
 });
 test('notifications only go to real push services', async () => {
   const keys = { p256dh: 'x', auth: 'y' };

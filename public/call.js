@@ -66,7 +66,7 @@ export function makeCall({ api, changed, toast, live }) {
     } catch { /* no sound, no problem */ }
   };
 
-  call.report = () => live({ t: 'voice', channel: call.state === 'on' ? call.channel : null, muted: call.muted || !!prefs.ptt && !call.holding, deaf: call.deaf, video: call.camera, screen: call.screen });
+  call.report = () => live({ t: 'voice', channel: call.state === 'on' ? call.channel : null, muted: call.muted || !!call.hushed || !!prefs.ptt && !call.holding, deaf: call.deaf, video: call.camera, screen: call.screen });
   const level = p => p.setVolume(call.deaf ? 0 : call.volumes[p.identity] ?? 1);
   const levels = () => call.room?.remoteParticipants.forEach(p => { level(p); p.setVolume(call.deaf ? 0 : call.volumes[p.identity] ?? 1, LK.Track.Source.ScreenShareAudio); });
 
@@ -141,8 +141,11 @@ export function makeCall({ api, changed, toast, live }) {
     try { await room?.disconnect(); } finally { call.leaving = false; }
   };
 
-  const mic = async on => { try { await setMic(on); } catch (e) { call.muted = true; trouble(e, 'mic'); } sync(); };
+  const mic = async on => { try { await setMic(on && !call.hushed); } catch (e) { call.muted = true; trouble(e, 'mic'); } sync(); };
   call.mute = async (to = !call.muted) => { call.muted = to; if (!to && call.deaf) { call.deaf = false; levels(); } call.blip(to ? 300 : 500); await mic(!to && (!prefs.ptt || !!call.holding)); };
+  /** Keeps the microphone out of the call while a loop is being recorded. */
+  call.hush = async on => { if (!!call.hushed === on) return; call.hushed = on; if (call.state === 'on') await mic(!on && !call.muted && (!prefs.ptt || !!call.holding)); };
+  call.micTrack = () => call.room?.localParticipant.getTrackPublication(LK.Track.Source.Microphone)?.track?.mediaStreamTrack;
   call.deafen = async () => { if (!call.deaf) call.blip(300, 200); call.deaf = !call.deaf; levels(); if (call.deaf && !call.muted) { call.muted = call.byDeaf = true; await mic(false); } else if (!call.deaf && call.byDeaf) { call.byDeaf = false; call.muted = false; await mic(!prefs.ptt); } sync(); };
   call.video = async () => { try { await call.room.localParticipant.setCameraEnabled(!call.camera); } catch (e) { trouble(e, 'camera'); } sync(); };
   call.canShare = !!navigator.mediaDevices?.getDisplayMedia && !/Android|iPhone|iPad/.test(navigator.userAgent);

@@ -4,7 +4,7 @@
   window.setLook = () => {
     const pick = localStorage.getItem('look') || 'auto';
     document.documentElement.dataset.look = pick === 'auto' ? (dark.matches ? 'dark' : 'light') : pick;
-    document.querySelector('meta[name=theme-color]').content = { dark: '#17181b', light: '#fbf6ea', brown: '#2a1c15' }[document.documentElement.dataset.look];
+    document.querySelector('meta[name=theme-color]').content = { dark: '#16171a', light: '#fffdf7', brown: '#281a13' }[document.documentElement.dataset.look];
   };
   dark.addEventListener('change', window.setLook);
   window.setLook();

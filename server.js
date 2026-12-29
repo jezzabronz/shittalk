@@ -41,7 +41,7 @@ webpush.setVapidDetails(process.env.PUBLIC_URL?.startsWith('https://') ? process
 fs.writeFileSync(path.join(DATA, 'livekit', 'livekit.yaml'), JSON.stringify({
   port: +(MEDIA.port || 7880), log_level: 'warn', keys: { [lkKey]: lkSecret },
   rtc: {
-    tcp_port: 7881, udp_port: 7882, use_external_ip: process.env.INTERNET === '1', advertise_internal_ip: process.env.INTERNET === '1',
+    tcp_port: +(process.env.CALL_TCP_PORT || 7881), udp_port: +(process.env.CALL_UDP_PORT || 7882), use_external_ip: process.env.INTERNET === '1', advertise_internal_ip: process.env.INTERNET === '1',
     ...(ADDRESS && { ips: { includes: [ADDRESS + (ADDRESS.includes(':') ? '/128' : '/32')] } }),
   },
   room: { empty_timeout: 30, departure_timeout: 5, enabled_codecs: [
@@ -78,7 +78,7 @@ const cleanName = v => {
 const password = v => typeof v === 'string' && v.length >= 10 && v.length <= 200 ? v : no(400, 'Use a password of at least 10 characters');
 const emoji = v => { const e = str(v, 16, 'The emoji'); return /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e) ? e : no(400, 'That is not an emoji'); };
 
-const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), uploads = limiter(40, 10 * 60_000);
+const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), mixes = limiter(60, 5_000), uploads = limiter(40, 10 * 60_000);
 
 function address(req) {
   const from = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
@@ -205,6 +205,12 @@ on('POST', '/api/login', async ({ req, body }) => {
 }, true);
 const blank = hashPassword(token());
 
+/** The colour furthest from everyone else's, so people are easy to tell apart. */
+function freshHue() {
+  const taken = db.all('SELECT hue FROM users WHERE banned = 0').map(u => u.hue), gap = h => Math.min(...taken.map(t => Math.min(Math.abs(h - t), 360 - Math.abs(h - t))));
+  const from = Math.floor(Math.random() * 360);
+  return Array.from({ length: 72 }, (_, i) => (from + i * 5) % 360).reduce((a, b) => gap(b) > gap(a) ? b : a);
+}
 const invite = code => db.get('SELECT * FROM invites WHERE code = ? AND uses > 0 AND expires > ?', String(code).slice(0, 64), Date.now()) || no(404, 'This link has expired or been used up. Ask for a new one.');
 on('GET', '/api/invite/:code', ({ args, req }) => {
   if (joins.hit(address(req))) no(429, 'Too many tries. Wait 10 minutes.');
@@ -226,7 +232,7 @@ on('POST', '/api/join', async ({ req, body }) => {
     const name = cleanName(body.name);
     if (name.toLowerCase() === 'everyone' || db.get('SELECT 1 FROM users WHERE name = ?', name)) no(409, 'That name is taken');
     if (i.setup && db.get('SELECT 1 FROM users')) no(409, 'This has already been set up');
-    const id = Number(db.run('INSERT INTO users (name, pass, role, hue, created) VALUES (?, ?, ?, ?, ?)', name, pass, i.setup ? 'owner' : 'member', Math.floor(Math.random() * 360), Date.now()).lastInsertRowid);
+    const id = Number(db.run('INSERT INTO users (name, pass, role, hue, created) VALUES (?, ?, ?, ?, ?)', name, pass, i.setup ? 'owner' : 'member', freshHue(), Date.now()).lastInsertRowid);
     if (i.setup) for (const [name, e] of [['Fart', '💨'], ['Squeaky toy', '🐤'], ['Airhorn', '📯'], ['Sad trombone', '🎺'], ['Ba dum tss', '🥁']]) {
       const f = token(18), from = path.join(HERE, 'sounds', name + '.wav');
       fs.copyFileSync(from, filePath(f));
@@ -330,6 +336,7 @@ on('DELETE', '/api/channels/:id', ({ me, args }) => {
   const c = enter(me, args[0]);
   if (c.kind === 'dm') no(400, 'Private chats can\'t be deleted');
   const files = db.all('SELECT f.id FROM files f JOIN messages m ON m.id = f.message WHERE m.channel = ?', c.id);
+  clearPads(c.id);
   files.forEach(f => forget(f.id));
   db.run('DELETE FROM channels WHERE id = ?', c.id);
   for (const x of conns) if (x.voice?.channel === c.id) x.voice = null;
@@ -429,7 +436,7 @@ async function upload(req, me, query) {
   return { id, name, type, size };
 }
 function download(req, res, me, id) {
-  const f = db.get('SELECT f.*, m.channel FROM files f LEFT JOIN messages m ON m.id = f.message WHERE f.id = ?', id);
+  const f = db.get('SELECT f.*, COALESCE(m.channel, p.channel) channel FROM files f LEFT JOIN messages m ON m.id = f.message LEFT JOIN pads p ON p.file = f.id WHERE f.id = ?', id);
   if (!f || (f.channel ? !mayEnter(me, channel(f.channel)) : !f.used && f.user !== me.id)) no(404, 'That file is gone');
   const head = {
     'content-type': f.type, 'cache-control': 'private, max-age=31536000, immutable', 'accept-ranges': 'bytes', 'content-security-policy': "default-src 'none'; sandbox",
@@ -464,6 +471,71 @@ on('DELETE', '/api/sounds/:id', ({ me, args }) => {
   tell({ t: 'sounds', sounds: sounds() });
   return { ok: true };
 });
+
+// Loops. Everyone's app plays its own copy of the pads against this shared beat, so nothing drifts on its way through the call.
+const PADS = 8, LEAD = 350;   // how long everyone gets to hear about a change before it happens, in ms
+const beatClock = () => performance.timeOrigin + performance.now();   // never jumps, unlike the time of day
+const barOf = bpm => 240_000 / bpm;
+const padsOf = c => db.all('SELECT id, slot, name, file, user, bars, bpm, volume, live, at FROM pads WHERE channel = ? ORDER BY slot', c);
+const loopOf = c => db.get('SELECT * FROM loops WHERE channel = ?', c) || (db.run('INSERT INTO loops VALUES (?, 96, ?, NULL)', c, beatClock()), db.get('SELECT * FROM loops WHERE channel = ?', c));
+const loopView = c => { const l = loopOf(c); return { t: 'loop', channel: c, bpm: l.bpm, start: l.start, pads: padsOf(c).map(p => ({ ...p, live: !!p.live })) }; };
+const inCall = c => x => x.voice?.channel === c;
+const tellLoop = c => tell(loopView(c), inCall(c));
+const isPlaying = c => padsOf(c).some(p => p.bars && (p.live || p.at > beatClock()));
+/** When the next change may happen: on the next bar, or right away with a fresh beat if all is quiet. */
+function nextBar(c) {
+  const l = loopOf(c), soon = beatClock() + LEAD;
+  if (!isPlaying(c)) { db.run('UPDATE loops SET start = ? WHERE channel = ?', soon, c); return soon; }
+  return l.start + Math.ceil((soon - l.start) / barOf(l.bpm)) * barOf(l.bpm);
+}
+function setPad(p, live) { if (!!p.live !== live) db.run('UPDATE pads SET at = ?, live = ? WHERE id = ?', nextBar(p.channel), live ? 1 : 0, p.id); }
+function setTempo(c, bpm) {
+  const l = loopOf(c); if (l.bpm === bpm) return;
+  if (!isPlaying(c)) return void db.run('UPDATE loops SET bpm = ? WHERE channel = ?', bpm, c);
+  const at = nextBar(c), bars = Math.round((at - l.start) / barOf(l.bpm));   // keep counting bars from the same place
+  db.run('UPDATE loops SET bpm = ?, start = ? WHERE channel = ?', bpm, at - bars * barOf(bpm), c);
+  db.run('UPDATE pads SET at = ? WHERE channel = ? AND live = 1', at, c);
+}
+function clearPads(c) { const files = db.all('SELECT file FROM pads WHERE channel = ?', c); db.run('DELETE FROM pads WHERE channel = ?', c); files.forEach(f => forget(f.file)); }
+/** Pads stop a minute after the last person leaves, and are gone after an hour. */
+function sweepLoops() {
+  const now = beatClock();
+  for (const l of db.all('SELECT * FROM loops')) {
+    if ([...conns].some(inCall(l.channel))) { if (l.empty) db.run('UPDATE loops SET empty = NULL WHERE channel = ?', l.channel); continue; }
+    if (!l.empty) db.run('UPDATE loops SET empty = ? WHERE channel = ?', now, l.channel);
+    else if (now - l.empty > LOOPS_KEPT) { clearPads(l.channel); db.run('DELETE FROM loops WHERE channel = ?', l.channel); } else if (now - l.empty > 60_000) db.run('UPDATE pads SET live = 0 WHERE channel = ?', l.channel);
+  }
+}
+const LOOPS_KEPT = +(process.env.LOOPS_KEPT_MS || 3_600_000);
+setInterval(sweepLoops, Math.min(30_000, LOOPS_KEPT)).unref();
+const present = (me, c) => [...conns].some(x => x.user.id === me.id && inCall(c)(x)) || no(400, 'Join the call first');
+const pad = (me, id) => { const p = db.get('SELECT * FROM pads WHERE id = ?', int(id)) || no(404, 'That pad is gone'); enter(me, p.channel); return p; };
+on('POST', '/api/channels/:id/pads', ({ me, args, body }) => {
+  const c = enter(me, args[0]); present(me, c.id);
+  const bars = [0, 1, 2, 4].includes(body.bars) ? body.bars : no(400, 'That length can\'t be used'), bpm = tempo(body.bpm), name = str(body.name, 24, 'The name');
+  const taken = padsOf(c.id).map(p => p.slot), free = [body.slot, ...Array(PADS).keys()].find(s => Number.isInteger(s) && s >= 0 && s < PADS && !taken.includes(s)) ?? no(400, 'All the pads are full. Delete one first.');
+  const f = own(me, body.file, 'loop', /^audio\/wav$/, MAX_SOUND), at = bars ? nextBar(c.id) : 0;
+  db.run('INSERT INTO pads (channel, slot, name, file, user, bars, bpm, live, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', c.id, free, name, f.id, me.id, bars, bpm, bars ? 1 : 0, at);
+  tellLoop(c.id);
+  return { ok: true };
+});
+on('DELETE', '/api/pads/:id', ({ me, args }) => {
+  const p = pad(me, args[0]);
+  if (p.user !== me.id) admin(me);
+  db.run('DELETE FROM pads WHERE id = ?', p.id); forget(p.file); tellLoop(p.channel);
+  return { ok: true };
+});
+on('POST', '/api/pads/:id/keep', ({ me, args, body }) => {
+  const p = pad(me, args[0]), name = str(body.name, 24, 'The name'), e = emoji(body.emoji || '🔁');
+  if (db.get('SELECT COUNT(*) n FROM sounds').n >= 200) no(400, 'The soundboard is full');
+  const f = db.get('SELECT * FROM files WHERE id = ?', p.file), id = token(18);
+  fs.copyFileSync(filePath(f.id), filePath(id));
+  db.run('INSERT INTO files (id, user, name, type, size, at, used) VALUES (?, ?, ?, ?, ?, ?, ?)', id, me.id, f.name, f.type, f.size, Date.now(), 'sound');
+  db.run('INSERT INTO sounds (name, emoji, file, user) VALUES (?, ?, ?, ?)', name, e, id, me.id);
+  tell({ t: 'sounds', sounds: sounds() });
+  return { ok: true };
+});
+const tempo = v => Number.isInteger(v) && v >= 60 && v <= 180 ? v : no(400, 'The speed goes from 60 to 180');
 
 // Calls
 on('POST', '/api/channels/:id/call', ({ me, args }) => {
@@ -587,6 +659,7 @@ function connected(ws, me) {
 
 function heard(c, m) {
   if (m.t === 'visible') c.visible = !!m.on;
+  else if (m.t === 'clock') send(c, { t: 'clock', sent: +m.sent, now: beatClock() });
   else if (m.t === 'read') markRead(c.user.id, enter(c.user, m.channel).id, int(m.last));
   else if (m.t === 'typing') {
     if (typers.hit('u' + c.user.id)) return;
@@ -606,6 +679,7 @@ function heard(c, m) {
         tell({ t: 'ring', channel: ch.id, user: c.user.id }, x => x.user.id === other);
         if (db.get('SELECT notify FROM users WHERE id = ? AND banned = 0', other)?.notify !== 'none') push(other, { title: `${c.user.name} is calling`, body: 'Tap to answer', channel: ch.id, tag: 'ring' + ch.id });
       }
+      if (was !== ch.id) { db.run('UPDATE loops SET empty = NULL WHERE channel = ?', ch.id); send(c, loopView(ch.id)); }
     } else c.voice = null;
     tellVoices();
   } else if (m.t === 'honk') {
@@ -613,6 +687,21 @@ function heard(c, m) {
     if (!s) return;
     if (honks.hit('u' + c.user.id)) return send(c, { t: 'error', text: "That's enough. Wait a few seconds." });
     tell({ t: 'honk', sound: s.id, user: c.user.id }, x => x.voice?.channel === c.voice.channel);
+  } else if (['pad', 'volume', 'tempo', 'quiet'].includes(m.t)) {   // working the loop pads
+    const here = c.voice?.channel; if (!here) return;
+    if (mixes.hit('u' + c.user.id)) return send(c, loopView(here));   // puts their screen right again
+    if (m.t === 'tempo') setTempo(here, tempo(m.bpm));
+    else if (m.t === 'quiet') { const at = nextBar(here); db.run('UPDATE pads SET live = 0, at = ? WHERE channel = ? AND live = 1', at, here); }
+    else {
+      const p = pad(c.user, m.id); if (p.channel !== here) return;
+      if (m.t === 'volume') db.run('UPDATE pads SET volume = ? WHERE id = ?', Math.max(0, Math.min(1, +m.volume || 0)), p.id);
+      else if (p.bars) setPad(p, !!m.live);
+      else {   // a snippet plays once, on the next beat if something is looping
+        const l = loopOf(here), soon = beatClock() + LEAD / 2, beat = barOf(l.bpm) / 4;
+        return tell({ t: 'hit', id: p.id, user: c.user.id, at: isPlaying(here) ? l.start + Math.ceil((soon - l.start) / beat) * beat : soon }, inCall(here));
+      }
+    }
+    tellLoop(here);
   }
 }
 

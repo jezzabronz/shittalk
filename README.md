@@ -6,6 +6,7 @@ Chat, voice, video and screen sharing for you and your friends, on your own serv
 - Voice and video calls, meant for up to about 10 people
 - Screen sharing up to 1440p at 60 fps, on the graphics card where the browser allows it
 - A soundboard, with five terrible sounds to start you off
+- A looper in every call: record a beat, layer sounds on it together, and download the mix
 - Background noise removal, push to talk and a microphone test
 - Notifications
 - An optional [Windows app](desktop/README.md) with hotkeys that work inside games
