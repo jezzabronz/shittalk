@@ -711,9 +711,13 @@ const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.platform
 let offer, sw;
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); offer = e; tips(); });
 addEventListener('appinstalled', () => { offer = null; tips(); toast('Installed'); });
-const WINDOWS_APP = 'https://github.com/jezzabronz/shittalk/releases/download/windows-v0.1.1/Shittalk-Setup-0.1.1.exe';   // change this with each Windows release
+/** Always the newest release: the server asks GitHub which that is. */
+function windowsLink() {
+  const a = h('a.btn', { href: 'https://github.com/jezzabronz/shittalk/releases', target: '_blank', rel: 'noopener noreferrer' }, icon('download'), 'Download for Windows');
+  api('GET', '/windows-app').then(w => { a.href = w.url; a.append(` (${w.version}, ${Math.round(w.size / 1e6)} MB)`); }, () => { /* the link still leads to the releases */ }); return a;
+}
 const windowsApp = () => !desktop && !isIos && !/Android/.test(navigator.userAgent) && [h('h3', null, 'Windows app'), h('p.hint', null, 'Hotkeys that work inside games, chat popups and its own screen picker. For 64-bit Windows 10 and 11.'),
-  h('a.btn', { href: WINDOWS_APP, target: '_blank', rel: 'noopener noreferrer' }, icon('download'), 'Download for Windows (122 MB)'),
+  windowsLink(),
   h('p.hint', null, 'Windows will warn about an unknown publisher: choose More info, then Run anyway. When it asks for the address, enter ', h('b', null, location.origin), '.')];
 async function install() {
   if (offer) { offer.prompt(); const { outcome } = await offer.userChoice; offer = null; if (outcome !== 'accepted') later('install'); return tips(); }

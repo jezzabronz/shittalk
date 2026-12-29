@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,7 +39,7 @@ const rest = (ms = 150) => new Promise(r => setTimeout(r, ms));
 let ids, text, voice;
 
 before(async () => {
-  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, PORT, DATA_DIR: dir, LIVEKIT_URL: 'http://127.0.0.1:1', MAX_UPLOAD_MB: '1', LOOPS_KEPT_MS: '700' } });
+  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, RELEASES_URL: 'http://127.0.0.1:18119/', PORT, DATA_DIR: dir, LIVEKIT_URL: 'http://127.0.0.1:1', MAX_UPLOAD_MB: '1', LOOPS_KEPT_MS: '700' } });
   proc.stdout.on('data', d => { out += d; }); proc.stderr.on('data', d => { out += d; });
   for (let i = 0; i < 200 && !/join=/.test(out); i++) await rest(25);
   const first = code(out);
@@ -96,6 +97,12 @@ test('search, history and GIFs', async () => {
   for (const url of ['http://static.klipy.com/a.gif', 'https://evil.example/a.gif', 'https://static.klipy.com.evil.example/a', 'https://static.klipy.com:99/a', 'javascript:alert(1)', 7]) assert.equal((await say(bob, 'x', text, { gif: { ...gif, url } })).status, 400, String(url));
   const around = await owner.get(`/api/channels/${text}/messages?around=${a.id}`); assert.ok(around.messages.some(m => m.id === a.id)); assert.equal(around.later, false); assert.ok((await owner.get(`/api/channels/${text}/messages?after=${a.id}`)).messages.every(m => m.id > a.id));
   assert.equal((await ann.call('PATCH', '/api/place', { gifKey: 'abcdefghijk' })).status, 403); assert.equal((await owner.call('PATCH', '/api/place', { gifKey: '<script>' })).status, 400); await owner.call('PATCH', '/api/place', { gifKey: 'abcdefghijk' }); assert.equal((await bob.wait(x => x.t === 'gifs')).key, 'abcdefghijk');
+});
+test('the newest Windows app is offered', async () => {
+  const file = (v, more = {}) => ({ tag_name: 'windows-v' + v, draft: false, prerelease: true, assets: [{ name: `Shittalk-Setup-${v}.exe`, state: 'uploaded', size: 5, browser_download_url: `https://github.com/jezzabronz/shittalk/releases/download/windows-v${v}/Shittalk-Setup-${v}.exe` }], ...more }); let asked = 0;
+  const evil = file('0.99.0'); evil.assets[0].browser_download_url = 'https://evil.example/a.exe';
+  const hub = http.createServer((q, r) => { asked++; r.end(JSON.stringify([file('0.9.0'), file('0.10.0'), file('0.2.0'), file('0.11.0', { draft: true }), file('0.12.0', { assets: [] }), { ...file('9.0.0'), tag_name: 'v9.0.0' }, evil])); }); await new Promise(ok => hub.listen(18119, '127.0.0.1', ok));
+  try { const all = await Promise.all([ann, bob, owner].map(p => p.get('/api/windows-app'))); for (const w of all) assert.equal(w.version, '0.10.0'); assert.match(all[0].url, /0\.10\.0\.exe$/); await ann.get('/api/windows-app'); assert.equal(asked, 1); assert.equal((await nobody.get('/api/windows-app')).status, 401); } finally { hub.close(); }
 });
 test('every emoji can be used to react', async () => {
   const all = JSON.parse(fs.readFileSync(new URL('../public/emoji.json', import.meta.url))).flatMap(e => [e[0], ...(e[3] || [])]); assert.ok(all.length > 3000, String(all.length));

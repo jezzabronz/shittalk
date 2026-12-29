@@ -378,6 +378,18 @@ on('GET', '/api/search', ({ me, query }) => {
     ORDER BY m.id DESC LIMIT 31`, before, me.id, me.id, ...(one ? [one] : []), ...who, ...look.flatMap(w => [w, w, w]));
   return { more: rows.length > 30, messages: messageViews(rows.slice(0, 30)) };
 });
+/** The newest Windows app on GitHub, asked for at most every ten minutes. If GitHub can't be reached, the last one known. */
+const REPO = 'https://github.com/jezzabronz/shittalk', RELEASES = process.env.RELEASES_URL || 'https://api.github.com/repos/jezzabronz/shittalk/releases?per_page=100';
+let windows = { version: '0.1.1', size: 121622041, url: REPO + '/releases/download/windows-v0.1.1/Shittalk-Setup-0.1.1.exe' }, windowsAt = 0, asking;
+async function askWindows() {
+  try {
+    const r = await fetch(RELEASES, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'shittalk' }, signal: AbortSignal.timeout(5000) }); if (!r.ok) throw new Error('GitHub answered ' + r.status);
+    const found = (await r.json()).filter(x => !x.draft).flatMap(x => { const v = /^windows-v(\d+\.\d+\.\d+)$/.exec(x.tag_name)?.[1], a = v && x.assets.find(f => f.state === 'uploaded' && /^[\w.-]+\.exe$/.test(f.name) && f.browser_download_url.startsWith(REPO + '/releases/download/')); return a ? [{ version: v, size: a.size, url: a.browser_download_url }] : []; });
+    if (found.length) windows = found.sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }))[0];
+  } catch (e) { console.error('Could not look up the Windows app:', e.message); }
+  windowsAt = Date.now();
+}
+on('GET', '/api/windows-app', async () => { if (Date.now() - windowsAt > 600_000) await (asking ??= askWindows().finally(() => { asking = null; })); return windows; });
 /** GIFs stay where they are: KLIPY's rules don't allow copies, so only the address is kept, and only theirs is accepted. */
 function gifOf(g) {
   if (g == null) return null;

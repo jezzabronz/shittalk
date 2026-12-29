@@ -112,7 +112,7 @@ Everything is in the `data` folder: accounts, messages, files and keys. Stop the
 
 ## Privacy
 
-Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service. If you turn GIFs on, people's browsers load them straight from KLIPY, which sees their address and what they search for there.
+Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service. If you turn GIFs on, people's browsers load them straight from KLIPY, which sees their address and what they search for there. The server asks GitHub for the newest Windows app when someone opens that page in Settings.
 
 ## Build it yourself
 
