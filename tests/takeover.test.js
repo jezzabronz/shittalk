@@ -30,6 +30,12 @@ test('slaves copy everything, but not the call server\'s key', async () => {
   const { message: m } = await rex.say(M, 'then this'); await ann.call(M, 'POST', `/api/messages/${m.id}/react`, { emoji: '🐶' }); const x = await rex.say(M, 'oops'); await rex.call(M, 'DELETE', '/api/messages/' + x.message.id);
   await until('it arrives', () => A.texts().at(-1) === 'then this' && B.peek('SELECT 1 FROM reactions').length === 1);
 });
+test('every server shows its version, and all can be named', async () => {
+  assert.deepEqual(rex.servers().list.map(s => s.version), ['9.9.1', '9.9.2', '9.9.3']); const name = (who, id, name) => who.call(M, 'PATCH', '/api/servers/' + id, { name });
+  assert.equal((await name(ann, 0, 'Mine')).status, 403); assert.equal((await name(rex, 0, 'garage')).status, 409); assert.equal((await name(rex, 99, 'Nobody')).status, 404); assert.equal((await name(rex, 0, ' ')).status, 400);
+  assert.equal((await name(rex, 0, 'Home')).status, 200); assert.equal((await name(rex, B.id, 'Attic')).status, 200); await until('everyone sees it', () => ann.servers().list.map(s => s.name).join() === 'Home,Garage,Attic');
+  assert.equal((await M.health()).name, 'Home'); await until('the slave knows its new name', async () => (await B.health()).name === 'Attic');
+});
 test('a slave doesn\'t serve people while the master does, but says where to go', async () => {
   const r = await ann.call(A, 'POST', '/api/login', { name: 'Ann', password: 'long enough 2' }); assert.equal(r.status, 503); assert.equal(r.leader, A.env.MASTER_URL);
   assert.match((await new Promise(r => new WebSocket(A.url.replace('http', 'ws') + '/live', { headers: { cookie: 'st=x' } }).on('error', r))).message, /503/);
@@ -43,7 +49,7 @@ test('the master dies: the first slave takes over, and people stay signed in and
   await M.stop(); await A.leads(); await rest(1500); const h = await B.health(); assert.equal(h.leading, false, 'only one of them'); assert.equal(h.leader, A.url);
   assert.equal((await new Person().call(A, 'POST', '/api/handoff', { pass: 'f'.repeat(64) + '-' + 'a'.repeat(43) })).status, 401);
   for (const p of [rex, ann]) { assert.equal((await p.move(A)).status, 200); const r = await p.live(A); assert.equal(r.servers.here, A.id); }
-  assert.equal(ann.state(0), 'off'); assert.equal(ann.state(A.id), 'leading'); await until('the other is ready', () => ann.state(B.id) === 'ready');
+  assert.equal(ann.state(0), 'off'); assert.deepEqual(ann.servers().list.map(s => [s.name, s.version]), [['Home', '9.9.1'], ['Garage', '9.9.2'], ['Attic', '9.9.3']], 'also known here'); assert.equal(ann.state(A.id), 'leading'); await until('the other is ready', () => ann.state(B.id) === 'ready');
   assert.equal((await ann.say(A, 'on the garage')).status, 200); assert.equal((await ann.call(A, 'GET', '/files/' + file.id)).data.length, 3e6);
   await until('it goes on to the second', () => B.texts().includes('on the garage'));
 });

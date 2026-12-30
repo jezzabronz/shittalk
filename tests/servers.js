@@ -13,7 +13,7 @@ export const until = async (what, look, ms = 15_000) => { for (const end = Date.
 export class Server {
   constructor(name, port, env = {}) { Object.assign(this, { name, port, env, url: 'http://127.0.0.1:' + port, dir: path.join(home, name), out: '' }); fs.mkdirSync(this.dir); }
   start() {
-    this.proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, PORT: this.port, DATA_DIR: this.dir, PUBLIC_URL: this.url, LIVEKIT_URL: 'http://127.0.0.1:1', SERVERS_OVER_HTTP: '1', BEAT_SECONDS: '.3', TAKEOVER_SECONDS: '2.5', RETURN_SECONDS: '1.5', ...this.env } });
+    this.proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, PORT: this.port, DATA_DIR: this.dir, PUBLIC_URL: this.url, LIVEKIT_URL: 'http://127.0.0.1:1', SERVERS_OVER_HTTP: '1', BEAT_SECONDS: '.3', TAKEOVER_SECONDS: '2.5', RETURN_SECONDS: '1.5', APP_VERSION: '9.9.' + (this.port % 10 + 1), ...this.env } });
     for (const s of [this.proc.stdout, this.proc.stderr]) s.on('data', d => { this.out += d; }); return until(this.name + ' answers', () => this.health());
   }
   async stop(how = 'SIGKILL') { const gone = new Promise(r => this.proc.once('exit', r)); this.proc.kill(how); await gone; }

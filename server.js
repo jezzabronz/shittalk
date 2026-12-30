@@ -130,6 +130,9 @@ const send = (c, m) => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify(m))
 const tell = (m, only) => { for (const c of conns) if (!only || only(c)) send(c, m); };
 const audience = c => conn => mayEnter(conn.user, c);
 const online = () => [...new Set([...conns].map(c => c.user.id))];
+/** People who are here, but haven't touched any of the devices they are here with for a while. */
+const idle = () => { const busy = new Set([...conns].filter(c => !c.idle).map(c => c.user.id)); return online().filter(id => !busy.has(id)); };
+let toldOnline = ''; const tellOnline = () => { const m = { t: 'online', online: online(), idle: idle() }, now = JSON.stringify(m); if (now === toldOnline) return; toldOnline = now; tell(m); };
 const voices = () => [...conns].filter(c => c.voice).map(c => ({ user: c.user.id, ...c.voice }));
 // A private call is only shown to the two people in it.
 const tellVoices = () => { for (const c of conns) send(c, { t: 'voice', voices: voices().filter(v => mayEnter(c.user, channel(v.channel))) }); };
@@ -330,15 +333,18 @@ const refresh = id => { const u = db.get('SELECT * FROM users WHERE id = ?', id)
 
 // Servers: the master and its slaves
 const owner = u => u.role === 'owner' || no(403, 'Only the owner can do that'), onMaster = () => cluster.MASTER || no(400, 'This only works while the master is in charge');
+const serverName = (v, id) => { const name = str(v, 30, 'The name'); if (cluster.view().list.some(s => s.id !== id && s.name.toLowerCase() === name.toLowerCase())) no(409, 'There is already a server with that name'); return name; };
 on('POST', '/api/servers', ({ me, body }) => {
   owner(me); onMaster(); if (!web(HERE_URL)) no(400, 'Set PUBLIC_URL in this server\'s .env first, so slaves can find it');
-  if (db.get('SELECT COUNT(*) n FROM slaves').n >= 10) no(400, 'That is enough slaves'); const name = str(body.name, 30, 'The name');
-  if (db.get('SELECT 1 FROM slaves WHERE name = ? COLLATE NOCASE', name)) no(409, 'There is already a slave with that name');
+  if (db.get('SELECT COUNT(*) n FROM slaves').n >= 10) no(400, 'That is enough slaves'); const name = serverName(body.name);
   return { key: cluster.manage.add(name), url: HERE_URL };
 });
 on('POST', '/api/servers/return', ({ me }) => { owner(me); return cluster.manage.takeBack() ? { ok: true } : no(400, 'The master can\'t be reached yet'); });
 on('POST', '/api/servers/:id/handover', ({ me, args }) => { owner(me); onMaster(); return cluster.manage.handOver(int(args[0])) ? { ok: true } : no(400, 'That slave isn\'t ready yet'); });
-on('PATCH', '/api/servers/:id', ({ me, args, body }) => { owner(me); onMaster(); cluster.manage.move(int(args[0]), body.by < 0 ? -1 : 1); return { ok: true }; });
+on('PATCH', '/api/servers/:id', ({ me, args, body }) => { owner(me); onMaster(); const id = args[0] === '0' ? 0 : int(args[0]);   // the master is 0
+  if (body.name !== undefined) { if (!cluster.manage.rename(id, serverName(body.name, id))) no(404, 'Not found'); } else cluster.manage.move(id, body.by < 0 ? -1 : 1);
+  return { ok: true };
+});
 on('DELETE', '/api/servers/:id', ({ me, args }) => { owner(me); onMaster(); cluster.manage.remove(int(args[0])); return { ok: true }; });
 const web = u => { try { return new URL(u).protocol === 'https:' || PLAIN; } catch { return false; } }, PLAIN = process.env.SERVERS_OVER_HTTP === '1';
 
@@ -819,17 +825,16 @@ function upgrade(req, socket, head) {
 
 function connected(ws, me) {
   const c = { ws, user: me, session: me.hash, voice: null, visible: false, alive: true };
-  const first = !online().includes(me.id);
   conns.add(c);
   send(c, readyFor(c));
-  if (first) tell({ t: 'online', online: online() });
+  tellOnline();
   ws.on('pong', () => { c.alive = true; });
   ws.on('error', () => {});
   ws.on('message', raw => { try { heard(c, JSON.parse(raw)); } catch (e) { if (!(e instanceof Oops) && !(e instanceof SyntaxError)) console.error('live message:', e); } });
   ws.on('close', () => {
     conns.delete(c);
     if (c.voice) tellVoices();
-    if (!online().includes(me.id)) tell({ t: 'online', online: online() });
+    tellOnline();
   });
 }
 
@@ -837,7 +842,7 @@ function connected(ws, me) {
 function readyFor(c) {
   const me = bySession(c.session) || c.user;
   return {
-    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), online: online(), channels: channelsFor(me), unread: unread(me),
+    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), online: online(), idle: idle(), channels: channelsFor(me), unread: unread(me),
     sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), gifKey: db.setting('gif_key') || '', webSounds: !!db.setting('sound_key'), pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
     pass: passFor(c.session), servers: cluster.view(),
   };
@@ -846,6 +851,7 @@ function readyFor(c) {
 function heard(c, m) {
   if (!cluster.leading) return;
   if (m.t === 'visible') c.visible = !!m.on;
+  else if (m.t === 'idle') { c.idle = !!m.on; tellOnline(); }
   else if (m.t === 'clock') send(c, { t: 'clock', sent: +m.sent, now: beatClock() });
   else if (m.t === 'read') markRead(c.user.id, enter(c.user, m.channel).id, int(m.last));
   else if (m.t === 'typing') {
@@ -930,7 +936,7 @@ db.moved = () => Object.assign(new Oops(503, 'Another server is in charge right 
 if (MASTER_URL && (!web(MASTER_URL) || !web(HERE_URL) || !MASTER_KEY)) { console.error('A slave needs MASTER_URL and PUBLIC_URL, both starting with https, and MASTER_KEY in its .env.'); process.exit(1); }
 let refreshing; const secs = (k, usual) => +(process.env[k] || usual) * 1000;
 const cluster = makeCluster({
-  db, filePath, here: HERE_URL, masterUrl: MASTER_URL, key: MASTER_KEY, plain: PLAIN, beat: secs('BEAT_SECONDS', 2), takeover: secs('TAKEOVER_SECONDS', 20), back: secs('RETURN_SECONDS', 120),
+  db, filePath, version: VERSION, here: HERE_URL, masterUrl: MASTER_URL, key: MASTER_KEY, plain: PLAIN, beat: secs('BEAT_SECONDS', 2), takeover: secs('TAKEOVER_SECONDS', 20), back: secs('RETURN_SECONDS', 120),
   busy: () => [...conns].some(c => c.voice),
   led(moved) { vapid = JSON.parse(db.setting('vapid')); setVapid(); passSecret = db.setting('pass_secret'); mixing.clear(); found.clear(); if (moved) for (const l of db.all('SELECT channel FROM loops')) { const m = mixOf(l.channel); if (m.a.playing || m.b.playing) { m.a.playing = m.b.playing = false; tellMix(l.channel); } } if (moved) db.run('UPDATE pads SET live = 0'); tidy(); welcome(); },
   left(url) { for (const c of [...conns]) { send(c, { t: 'move', url }); c.ws.close(4010); } conns.clear(); },

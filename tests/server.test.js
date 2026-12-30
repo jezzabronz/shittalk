@@ -86,6 +86,12 @@ test('chat: send, reply, react, edit, delete, unread', async () => {
   assert.equal((await owner.call('DELETE', `/api/messages/${m.id}`)).status, 200, 'an admin can');
   assert.equal((await ann.get(`/api/channels/${text}/messages`)).messages.find(x => x.id === r.id).reply.id, 0);
 });
+test('a yellow dot only when every device somebody is here with lies untouched', async () => {
+  const two = new Person(); two.cookie = bob.cookie; await two.live(); const seen = on => ann.wait(m => m.t === 'online' && m.idle.includes(ids.Bob) === on); ann.got.length = 0;
+  bob.say({ t: 'idle', on: true }); await rest(); assert.ok(!ann.got.some(m => m.t === 'online'), 'the other one is in use');
+  two.say({ t: 'idle', on: true }); await seen(true); ann.got.length = 0; bob.say({ t: 'idle', on: false }); await seen(false);
+  bob.say({ t: 'idle', on: true }); await seen(true); ann.got.length = 0; two.ws.close(); await rest(); bob.say({ t: 'idle', on: false }); const m = await seen(false); assert.ok(m.online.includes(ids.Bob));
+});
 test('search, history and GIFs', async () => {
   const say = (p, t, c = text, more = {}) => p.post(`/api/channels/${c}/messages`, { text: t, ...more }), find = (p, q, more = '') => p.get('/api/search?q=' + encodeURIComponent(q) + more), texts = r => r.messages.map(m => m.text);
   const { message: a } = await say(ann, 'The ÉCLAIR van is 100% late_again'); await say(bob, 'an éclair for me'); await say(owner, 'chatting in the call', voice);

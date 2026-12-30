@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, shell, session, desktopCapturer, screen, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, shell, session, desktopCapturer, screen, nativeImage, powerMonitor } = require('electron');
 const fs = require('node:fs'), path = require('node:path'), { pathToFileURL } = require('node:url');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -7,7 +7,7 @@ if (process.env.SHITTALK_DATA) app.setPath('userData', process.env.SHITTALK_DATA
 if (!app.requestSingleInstanceLock()) app.quit();
 
 const WINDOWS = process.platform === 'win32', HOME = pathToFileURL(__dirname).href + '/', FILE = path.join(app.getPath('userData'), 'settings.json');
-let settings = { server: '', servers: [], popups: true, sound: true };   // servers: the others that can take over from this one
+let settings = { server: '', servers: [], popups: true, sound: true, tray: true };   // servers: the others that can take over from this one
 try { settings = { ...settings, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; } catch { /* first start */ }
 const save = change => { Object.assign(settings, change); fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(settings, null, 2)); };
 
@@ -33,7 +33,7 @@ function open() {
   win.removeMenu();
   const w = win.webContents;
   win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
-  win.on('close', e => { if (quitting) return; e.preventDefault(); win.hide(); if (!told && settings.popups) { told = true; pop({ title: 'Still running', text: 'Sh!ttalk is by the clock. Right-click it to quit.' }); } });
+  win.on('close', e => { if (quitting) return; if (!settings.tray) { quitting = true; app.quit(); return; } e.preventDefault(); win.hide(); if (!told && settings.popups) { told = true; pop({ title: 'Still running', text: 'Sh!ttalk is by the clock. Right-click it to quit.' }); } });
   w.on('will-navigate', (e, url) => { if (!ours(url)) { e.preventDefault(); outside(url); } });
   w.setWindowOpenHandler(({ url }) => { if (ours(url)) w.downloadURL(url); else outside(url); return { action: 'deny' }; });
   w.on('did-fail-load', (e, code, text, url, main) => { if (main && code !== -3 && !local(url)) elsewhere(); });
@@ -114,11 +114,13 @@ app.whenReady().then(() => {
   on('popup', ours, m => { if (settings.popups) pop(m || {}); });
   on('keys', ours, list => keys.set(list));
   on('state', ours, c => { call = { on: !!c?.on, muted: !!c?.muted, deaf: !!c?.deaf }; menu(); });
+  on('idle', ours, () => powerMonitor.getSystemIdleTime());   // seconds since the mouse or keyboard was last used
   on('servers', ours, list => { if (Array.isArray(list)) save({ servers: [...new Set(list.filter(safe).map(origin))].filter(u => u !== settings.server).slice(0, 12) }); });
   on('settings', ours, change => {
     if (typeof change?.popups === 'boolean') save({ popups: change.popups });
+    if (typeof change?.tray === 'boolean') save({ tray: change.tray });
     if (typeof change?.start === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: change.start, args: ['--hidden'] });
-    return { popups: settings.popups, start: app.isPackaged && app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin, version: app.getVersion() };
+    return { popups: settings.popups, tray: settings.tray, start: app.isPackaged && app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin, version: app.getVersion() };
   });
 
   open();

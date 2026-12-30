@@ -111,6 +111,7 @@ What happens then:
 Good to know:
 
 - **A slave holds everything**: messages, private chats, files and accounts, and could sign in as anyone. Only use a machine whose owner you trust. Removing a slave stops its updates, but its copy stays until you delete it there.
+- Settings, Servers shows the version each server runs, and the owner can rename them there, the master too.
 - Run the same version on all of them. With different versions, a slave keeps its copy but gets nothing new.
 - If the master dies suddenly, the last second or so may only turn up once it is back.
 - Someone who has never opened Sh!ttalk in that browser can't be sent on by a server that is down. Give them the slave's address.

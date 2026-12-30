@@ -18,7 +18,7 @@ const OWN = "'livekit_key', 'livekit_secret'";   // each server has its own call
 const NEVER_BACK = new Set(['vapid', 'pass_secret']);
 const APART = 1_000_000;   // what a slave adds while it leads gets numbers far from the master's, in case both are adding at once
 
-export function makeCluster({ db, dir, filePath, here, masterUrl, key, beat = 2000, takeover = 20_000, back = 120_000, plain = false, busy, led, left, merged, drawn }) {
+export function makeCluster({ db, dir, filePath, version, here, masterUrl, key, beat = 2000, takeover = 20_000, back = 120_000, plain = false, busy, led, left, merged, drawn }) {
   const raw = db.raw, MASTER = !masterUrl, now = Date.now, log = (...a) => console.log('[servers]', ...a);
   raw.exec(`CREATE TABLE IF NOT EXISTS changes (seq INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT NOT NULL, k TEXT NOT NULL, src INTEGER NOT NULL DEFAULT 0);
     CREATE UNIQUE INDEX IF NOT EXISTS changes_key ON changes (t, k);
@@ -45,6 +45,9 @@ export function makeCluster({ db, dir, filePath, here, masterUrl, key, beat = 20
   // ---------- Where this server stands ----------
   // leading: serving people. waiting: just started, not sure yet. following: somebody else leads. handing: on its way from one to the other.
   let state = MASTER ? 'waiting' : 'following', leader = null, gone = false;   // leader: the address of whoever leads
+  const nameOf = id => id === 0 ? q("SELECT value FROM settings WHERE key = 'master_name'").get()?.value || 'Master' : q('SELECT name FROM slaves WHERE id = ?').get(id)?.name || node('name');
+  // 0.13.0 didn't tell its version yet, and nothing older can do this at all.
+  const runs = (id, v) => { v = typeof v === 'string' && v ? v.slice(0, 20) : '0.13.0'; if (Number.isInteger(id) && node('runs:' + id) !== v) node('runs:' + id, v); };
   const synced = () => MASTER || !!node('synced');
   const slaves = () => q('SELECT * FROM slaves ORDER BY pos, id').all();
   const me = () => MASTER ? 0 : node('id');
@@ -74,7 +77,7 @@ export function makeCluster({ db, dir, filePath, here, masterUrl, key, beat = 20
         raw.exec('COMMIT');
       }
     }
-    state = 'leading'; leader = null; gone = false; back0 = now(); log(MASTER ? 'the master is in charge' : `slave "${node('name')}" is in charge`);
+    state = 'leading'; leader = null; gone = false; back0 = now(); log(MASTER ? 'the master is in charge' : `slave "${nameOf(me())}" is in charge`);
     led(moved); draw();
   }
   function follow(url, why) {
@@ -219,11 +222,11 @@ export function makeCluster({ db, dir, filePath, here, masterUrl, key, beat = 20
       draw();
     });
     ws.on('close', () => { links.delete(l); draw(); });
-    links.add(l); say(l, { t: 'welcome', id: row.id, name: row.name, held: MASTER && !!node('held') }); draw();
+    links.add(l); say(l, { t: 'welcome', id: row.id, name: row.name, version, from: me(), held: MASTER && !!node('held') }); draw();
   }
   let free = false;   // somebody asked for the master to take over right away
   function hello(l, m) {
-    l.helloed = true; l.old = m.schema !== schema; l.leading = !!m.leading; l.since = now(); l.gaveAll = false; l.fed = false; l.waiting = false; l.url = web(m.url); l.pull = String(m.pull || ''); l.missing = m.missing | 0; l.base = MASTER ? m.base | 0 : 0; l.said = m; l.from = { epoch: m.epoch, seq: m.seq | 0 }; l.synced = !!m.synced;
+    runs(l.id, m.version); l.helloed = true; l.old = m.schema !== schema; l.leading = !!m.leading; l.since = now(); l.gaveAll = false; l.fed = false; l.waiting = false; l.url = web(m.url); l.pull = String(m.pull || ''); l.missing = m.missing | 0; l.base = MASTER ? m.base | 0 : 0; l.said = m; l.from = { epoch: m.epoch, seq: m.seq | 0 }; l.synced = !!m.synced;
     if (l.old) { log('a slave runs a different version, so nothing can be copied. Update both.'); return say(l, { t: 'no', why: 'version', stop: state === 'leading' || MASTER, url: here }); }
     if (l.url && state === 'leading') q('UPDATE slaves SET url = ? WHERE id = ? AND url IS NOT ?').run(l.url, l.id, l.url);
     const above = me() === 0 || rank(me()) < rank(l.id);
@@ -248,9 +251,9 @@ export function makeCluster({ db, dir, filePath, here, masterUrl, key, beat = 20
     ws.on('unexpected-response', (_, r) => { if (r.statusCode === 401 && l.home && r.headers['x-shittalk'] === 'key') { if (!refused) log('the master doesn\'t accept this key'); refused = true; node('refused', true); } ws.terminate(); });
     ws.on('close', () => { if (up === l) up = null; draw(); });
   }
-  const greet = l => { l.giving = l.sentAll = l.done = false; l.handing = 0; l.gaveAt = 0; l.active = false; say(l, { t: 'hello', url: here, schema, leading: state === 'leading', owes: !!q('SELECT 1 FROM changes LIMIT 1').get(), base: node('base') || 0, epoch: node('from')?.epoch, seq: node('from')?.seq, synced: synced(), missing: missing(), pull: l.pull }); };
+  const greet = l => { l.giving = l.sentAll = l.done = false; l.handing = 0; l.gaveAt = 0; l.active = false; say(l, { t: 'hello', url: here, version, schema, leading: state === 'leading', owes: !!q('SELECT 1 FROM changes LIMIT 1').get(), base: node('base') || 0, epoch: node('from')?.epoch, seq: node('from')?.seq, synced: synced(), missing: missing(), pull: l.pull }); };
   function fromAbove(l, m) {
-    if (m.t === 'welcome') { l.open = true; if (l.home) heldAbove = !!m.held; if (l.home && refused) { refused = false; node('refused', false); } if (l.home || !node('id')) { node('id', m.id); node('name', m.name); } greet(l); }
+    if (m.t === 'welcome') { l.open = true; runs(l.home ? 0 : m.from, m.version); if (l.home) heldAbove = !!m.held; if (l.home && refused) { refused = false; node('refused', false); } if (l.home || !node('id')) { node('id', m.id); node('name', m.name); } greet(l); }
     else if (m.t === 'beat') heldAbove = !!m.held;
     else if (m.t === 'no') { wrong = 'version'; log('the other server runs a different version, so nothing can be copied. Update both.'); if (m.stop && state === 'leading') follow(l.url, 'because the master is back, with another version'); }
     else if (m.t === 'elsewhere') { l.elsewhere = true; if (state !== 'leading') { if (m.url && m.url !== here) { leader = m.url; seen = now(); l.ws.close(); } else setTimeout(() => l.ws.close(), beat); } }
@@ -326,16 +329,18 @@ export function makeCluster({ db, dir, filePath, here, masterUrl, key, beat = 20
       const l = id === 0 ? up?.home && up.open ? { old: wrong === 'version', missing: 0, back: true, fed: true } : null : at[id]; if (!l) return 'off'; if (l.old) return 'old'; if (l.back) return 'back';
       return l.leading || !l.fed || l.missing || top() - l.acked > 200 ? 'copying' : 'ready';
     };
-    return [{ id: 0, name: 'Master', kind: 'master', url: MASTER ? here : masterUrl, state: stateOf(0) }, ...slaves().map(s => ({ id: s.id, name: s.name, kind: 'slave', url: s.url, state: stateOf(s.id), ...(at[s.id]?.missing && { files: at[s.id].missing }) }))];
+    const runsOf = id => id === mine ? version : node('runs:' + id) || undefined;
+    return [{ id: 0, name: nameOf(0), version: runsOf(0), kind: 'master', url: MASTER ? here : masterUrl, state: stateOf(0) }, ...slaves().map(s => ({ id: s.id, name: s.name, version: runsOf(s.id), kind: 'slave', url: s.url, state: stateOf(s.id), ...(at[s.id]?.missing && { files: at[s.id].missing }) }))];
   }
   const view = () => ({ here: me(), held: MASTER ? !!node('held') : heldAbove, list: list() });
   let heldAbove = false, drawnLast = '';
   function draw() { if (gone) return; const v = JSON.stringify([state, view()]); if (v === drawnLast) return; drawnLast = v; if (state === 'leading') drawn(view()); }
-  const health = () => ({ ok: true, server: me(), name: MASTER ? 'Master' : node('name'), leading: state === 'leading', leader: state === 'leading' ? here : leader || (MASTER ? null : masterUrl), sees: state === 'following' && !!up?.active && now() - up.last < beat * 4, ready: synced() && !refused });
+  const health = () => ({ ok: true, server: me(), name: nameOf(me()), leading: state === 'leading', leader: state === 'leading' ? here : leader || (MASTER ? null : masterUrl), sees: state === 'following' && !!up?.active && now() - up.last < beat * 4, ready: synced() && !refused });
 
   // ---------- The owner's buttons ----------
   const manage = {
     add(name) { const k = 'sts_' + randomBytes(36).toString('base64url'); db.run('INSERT INTO slaves (id, name, hash, url, pos, created) VALUES (?, ?, ?, NULL, (SELECT COALESCE(MAX(pos), 0) + 1 FROM slaves), ?)', Math.max(db.nextId('slaves'), (node('lastSlave') || 0) + 1), name, hash(k), now()); node('lastSlave', raw.prepare('SELECT MAX(id) n FROM slaves').get().n); draw(); return k; },
+    rename(id, name) { if (id === 0) db.run("INSERT INTO settings (key, value) VALUES ('master_name', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", name); else if (!db.run('UPDATE slaves SET name = ? WHERE id = ?', name, id).changes) return false; draw(); return true; },
     move(id, by) { const all = slaves(), i = all.findIndex(s => s.id === id), j = i + by; if (i < 0 || !all[j]) return; [all[i], all[j]] = [all[j], all[i]]; db.tx(() => all.forEach((s, n) => q('UPDATE slaves SET pos = ? WHERE id = ?').run(n + 1, s.id))); db.wrote(); draw(); },
     remove(id) { db.run('DELETE FROM slaves WHERE id = ?', id); for (const l of links) if (l.id === id) l.ws.close(); draw(); },
     /** Lets a slave take over on purpose. It gets every last change first. */

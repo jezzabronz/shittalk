@@ -71,7 +71,7 @@ function gate() {
 }
 
 // ---------- What we know ----------
-const S = { users: new Map(), online: new Set(), channels: [], unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
+const S = { users: new Map(), online: new Set(), idle: new Set(), channels: [], unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 const desktop = window.desktop;   // only there in the Windows app
@@ -89,7 +89,9 @@ const mate = c => user(c.with.find(x => x !== S.me.id));
 const title = c => c.kind === 'dm' ? mate(c).name : c.name;
 const isAdmin = () => S.me.role !== 'member';
 const outranks = u => ({ member: 0, admin: 1, owner: 2 })[S.me.role] > ({ member: 0, admin: 1, owner: 2 })[u.role];
-const face = (u, s, on) => h('span.face', { class: on ? 'on' : '', style: { '--hue': u.hue, ...(s && { '--s': s + 'px' }) }, 'aria-hidden': 'true' }, u.avatar ? h('img', { src: '/files/' + u.avatar, alt: '' }) : [...u.name][0].toUpperCase());
+/** Green: here. Yellow: here, but nothing touched for five minutes. */
+const presence = id => S.idle.has(id) ? 'on idle' : S.online.has(id) ? 'on' : '';
+const face = (u, s, on) => h('span.face', { class: on || '', style: { '--hue': u.hue, ...(s && { '--s': s + 'px' }) }, 'aria-hidden': 'true' }, u.avatar ? h('img', { src: '/files/' + u.avatar, alt: '' }) : [...u.name][0].toUpperCase());
 
 async function start() {
   dead = false; const bag = await servers.arrive(api); if (bag) S.bag = bag;
@@ -119,9 +121,9 @@ const heard = {
   ready(m) {
     const again = !!S.me; retry = 0; S.told = false; document.body.classList.remove('lost'); if (call.state === 'off') call.wanted = 0;
     if (S.version && S.version !== m.version && call.state === 'off') return location.reload();
-    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), users: new Map(m.users.map(u => [u.id, u])) });
+    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), idle: new Set(m.idle), users: new Map(m.users.map(u => [u.id, u])) });
     $('#gate').hidden = true; $('#gate').replaceChildren(); $('#app').hidden = false; S.logs.clear();
-    say({ t: 'visible', on: !document.hidden }); if (call.state === 'on') call.report();
+    say({ t: 'visible', on: !document.hidden }); if (still.on) say({ t: 'idle', on: true }); if (call.state === 'on') call.report();
     servers.take(m.servers, m.pass); drawAll();
     const bag = S.bag; S.bag = null; if (bag) { Object.assign(S.drafts, bag.drafts); }
     const asked = +/c=(\d+)/.exec(location.hash)?.[1]; history.replaceState(null, '', '/');
@@ -141,7 +143,7 @@ const heard = {
   gone({ id, channel }) { const log = S.logs.get(channel); if (log) log.list = log.list.filter(x => x.id !== id); if (channel === S.here) drawLog('keep'); },
   typing({ channel, user: u }) { const k = channel + ':' + u; clearTimeout(S.typing.get(k)); S.typing.set(k, setTimeout(() => { S.typing.delete(k); drawTyping(); }, 4500)); drawTyping(); },
   users(m) { S.users = new Map(m.users.map(u => [u.id, u])); Object.assign(S.me, S.users.get(S.me.id)); drawAll(); drawLog('keep'); },
-  online(m) { S.online = new Set(m.online); drawLists(); drawPeople(); },
+  online(m) { S.online = new Set(m.online); S.idle = new Set(m.idle); drawLists(); drawPeople(); if (chan(S.here)?.kind === 'dm') drawTop(); },
   channels(m) { S.channels = m.channels; if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
   voice(m) { const was = S.voices; for (const v of m.voices) if (v.rec && v.user !== S.me.id && v.channel === call.channel && !was.some(x => x.user === v.user && x.rec)) toast(`${user(v.user).name} is recording the call`); arrivals(was, m.voices); S.voices = m.voices; drawLists(); drawStage(); },
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
@@ -165,7 +167,7 @@ function drawLists() {
   const row = c => {
     const n = S.unread[c.id], dm = c.kind === 'dm', inside = S.voices.filter(v => v.channel === c.id);
     return [h('button.chan', { class: [c.id === S.here && 'here', n && 'new', inside.length && 'busy'].filter(Boolean).join(' '), 'aria-current': c.id === S.here ? 'page' : null, onclick: () => { open(c.id); if (c.kind === 'voice' && call.channel !== c.id && !touch) call.join(c.id); } },
-      dm ? face(mate(c), 28, S.online.has(mate(c).id)) : icon(c.kind === 'voice' ? 'volume-2' : 'hash'), h('span', null, title(c)), n && h('i.count', { 'aria-label': n + ' unread' }, n > 99 ? '99+' : String(n))),
+      dm ? face(mate(c), 28, presence(mate(c).id)) : icon(c.kind === 'voice' ? 'volume-2' : 'hash'), h('span', null, title(c)), n && h('i.count', { 'aria-label': n + ' unread' }, n > 99 ? '99+' : String(n))),
     ...inside.map(v => h('div.incall', { 'data-voice': v.user }, face(user(v.user), 24), h('span', null, user(v.user).name), v.rec && h('i.rec', { title: 'Recording the call' }), v.screen && icon('monitor-up'), v.video && icon('video'), v.deaf ? icon('headphone-off') : v.muted && icon('mic-off')))];
   };
   const part = (name, list, add) => [h('h2', null, name, add), ...list.flatMap(row)];
@@ -186,12 +188,12 @@ function drawMe() {
 function drawPeople() {
   if (!S.me) return;
   const all = [...S.users.values()].filter(u => !u.banned), on = all.filter(u => S.online.has(u.id)), off = all.filter(u => !S.online.has(u.id));
-  const row = u => h('button.person', { class: S.online.has(u.id) ? '' : 'away', onclick: () => profile(u.id) }, face(u, 34, S.online.has(u.id)), h('span', null, u.name), u.role === 'owner' ? icon('crown') : u.role === 'admin' && icon('shield'));
+  const row = u => h('button.person', { class: S.online.has(u.id) ? '' : 'away', title: S.idle.has(u.id) ? `${u.name} is away from their device` : null, onclick: () => profile(u.id) }, face(u, 34, presence(u.id)), h('span', null, u.name), u.role === 'owner' ? icon('crown') : u.role === 'admin' && icon('shield'));
   fill($('#people'), h('h2', null, `Here now, ${on.length}`), ...on.map(row), ...(off.length ? [h('h2', null, `Not here, ${off.length}`), ...off.map(row)] : []));
 }
 function newDm() {
   const others = [...S.users.values()].filter(u => u.id !== S.me.id && !u.banned);
-  const d = sheet('Who do you want to talk to?', () => others.length ? others.map(u => h('button.person', { onclick: () => { d.close(); dm(u.id); } }, face(u, 34, S.online.has(u.id)), h('span', null, u.name))) : h('p.hint', null, 'Nobody else is here yet. Invite someone first.'));
+  const d = sheet('Who do you want to talk to?', () => others.length ? others.map(u => h('button.person', { onclick: () => { d.close(); dm(u.id); } }, face(u, 34, presence(u.id)), h('span', null, u.name))) : h('p.hint', null, 'Nobody else is here yet. Invite someone first.'));
 }
 const dm = id => attempt(async () => { const { id: c } = await api('POST', '/dm', { user: id }); const go = () => chan(c) ? open(c) : setTimeout(go, 50); go(); });
 function editChannel(kind, c) {
@@ -226,7 +228,7 @@ function drawTop() {
   const c = chan(S.here); if (!c || !S.me) return;
   const inThis = call.channel === c.id, voice = c.kind === 'voice';
   fill($('#top'), tap('arrow-left', 'Back to channels', () => { S.drafts[S.here] = $('#composer textarea')?.value || ''; $('#app').classList.remove('in'); drawLists(); }, { id: 'back' }),
-    c.kind === 'dm' ? face(mate(c), 32, S.online.has(mate(c).id)) : icon(voice ? 'volume-2' : 'hash'), h('h1', null, title(c)),
+    c.kind === 'dm' ? face(mate(c), 32, presence(mate(c).id)) : icon(voice ? 'volume-2' : 'hash'), h('h1', null, title(c)),
     c.kind === 'dm' && !inThis && tap('phone', 'Call ' + title(c), () => call.join(c.id)), (voice || c.kind === 'dm' && inThis) && tap('message-square', S.chatToo ? 'Hide the chat' : 'Show the chat', () => { S.chatToo = beside(!S.chatToo); drawStage(); drawTop(); drawLog('end'); seen(S.here); }, { 'aria-pressed': String(!!S.chatToo), class: !S.chatToo && S.unread[c.id] ? 'dot' : '' }),
     c.kind !== 'dm' && isAdmin() && tap('pencil', 'Change this channel', () => editChannel(c.kind, c)), tap('users', 'People', () => people(true)));
   const bar = $('#callbar'); bar.hidden = call.state === 'off' || inThis;
@@ -894,7 +896,7 @@ function profile(id) {
   const act = (what, body, note) => attempt(async () => { await api('POST', `/users/${id}/${what}`, body || {}); toast(note); d.close(); });
   const d = sheet(user(id).name, () => {
     const u = user(id), self = id === S.me.id;
-    return [h('div.line', null, face(u, 64), h('div.grow1', null, h('p', null, { owner: 'Owner', admin: 'Admin', member: 'Member' }[u.role]), h('p.hint', null, u.banned ? 'Banned' : S.online.has(id) ? 'Here now' : 'Not here'))),
+    return [h('div.line', null, face(u, 64), h('div.grow1', null, h('p', null, { owner: 'Owner', admin: 'Admin', member: 'Member' }[u.role]), h('p.hint', null, u.banned ? 'Banned' : S.idle.has(id) ? 'Here, but away from their device' : S.online.has(id) ? 'Here now' : 'Not here'))),
       self ? h('button.btn', { onclick: () => { d.close(); settings(); } }, 'Your settings') : !u.banned && h('button.btn.zing', { onclick: () => { d.close(); dm(id); } }, icon('message-square'), 'Private chat'),
       !self && h('label', null, 'Their volume in calls, for you', h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.volumes[id] ?? 1, oninput: e => call.volume(id, +e.target.value) })),
       !self && isAdmin() && outranks(u) && [h('h3', null, 'Admin'), h('div.line', null,
@@ -945,6 +947,18 @@ setInterval(async () => {
   line.textContent = brief(s) + (s.held === 'cpu' ? '. Struggling' : s.lost > .03 ? '. Poor connection' : '');
 }, 2000);
 
+// ---------- Away from the device ----------
+// The Windows app knows when the whole computer was last touched, and so does Chrome or Edge if allowed. Otherwise only this page can be watched.
+const STILL = 5 * 60_000, still = { on: false, at: Date.now(), watch: null };
+const setStill = on => { if (still.on === on) return; still.on = on; say({ t: 'idle', on }); };
+for (const e of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(e, () => { still.at = Date.now(); if (still.on && !still.watch && !desktop?.idle) setStill(false); }, { capture: true, passive: true });
+setInterval(async () => { if (desktop?.idle) setStill(await desktop.idle() * 1000 >= STILL); else if (!still.watch) setStill(Date.now() - still.at >= STILL); }, 5000);
+async function watchDevice() {
+  try { const w = new IdleDetector(); w.addEventListener('change', () => setStill(w.userState === 'idle' || w.screenState === 'locked')); await w.start({ threshold: STILL }); still.watch = w; setStill(w.userState === 'idle' || w.screenState === 'locked'); } catch (e) { console.error(e); still.watch = null; }
+}
+if ('IdleDetector' in window && !desktop) navigator.permissions.query({ name: 'idle-detection' }).then(p => p.state === 'granted' && watchDevice(), () => {});
+const stillSetting = d => [h('h3', null, 'Away'), h('p.hint', null, 'Your dot turns yellow after five minutes without the mouse or keyboard. ' + (desktop?.idle || still.watch ? 'Anything you do on this device counts.' : 'Here, only what you do in this window counts.')), !desktop && !still.watch && 'IdleDetector' in window && h('button.btn', { onclick: async () => { if (await IdleDetector.requestPermission().catch(() => 'denied') === 'granted') await watchDevice(); else toast('Your browser didn\'t allow it. You can change that in the site settings, next to the address.'); d().redraw(); } }, 'Count everything I do on this computer')];
+
 // ---------- Windows app ----------
 const hotkeys = JSON.parse(localStorage.getItem('hotkeys') || '{}');
 async function useKeys() {
@@ -967,42 +981,47 @@ function nextKey(button, done) {
 function desktopSettings(d) {
   if (!desktop) return [];
   const row = (what, label) => h('label', null, label, h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, k => { if (k) { hotkeys[what] = k; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); } d().redraw(); }) }, hotkeys[what]?.label || 'Off. Click to choose a key'), hotkeys[what] && h('button.btn', { style: { 'margin-top': '6px' }, onclick: () => { delete hotkeys[what]; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); d().redraw(); } }, 'Turn off')));
-  const tick = (key, label) => { const box = h('input', { type: 'checkbox', onchange: () => desktop.settings({ [key]: box.checked }) }); desktop.settings().then(s => { box.checked = s[key]; }); return h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, box, label); };
+  const tick = (key, label) => { const box = h('input', { type: 'checkbox', onchange: () => desktop.settings({ [key]: box.checked }) }); desktop.settings().then(s => { box.checked = s[key]; if (s[key] === undefined) box.disabled = true; }); return h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, box, label); };
   const news = h('div', { hidden: true, style: { display: 'none', gap: '8px' } }); Promise.all([desktop.settings(), api('GET', '/windows-app')]).then(([mine, w]) => { const n = v => String(v || '0').split('.').reduce((s, x) => s * 1000 + +x, 0); if (n(w.version) <= n(mine.version)) return; news.hidden = false; news.style.display = 'grid'; news.append(h('p', null, `A newer Windows app is out${mine.version ? `. You have ${mine.version}` : ''}.`), windowsLink(), h('p.hint', null, 'Quit the app, then run the download. Your settings stay.')); }).catch(() => {});
-  return [news, row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows')];
+  return [news, row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows'), tick('tray', 'Keep running by the clock when I close the window'), h('p.hint', null, 'If this is off, closing the window quits the app. That ends your call, and you get no more popups until you open it again.')];
 }
 
 // ---------- Servers ----------
 const MOOD = { leading: 'In charge', ready: 'Ready', copying: 'Copying', off: 'Not reachable', old: 'Different version', back: 'Back', waiting: 'Starting' };
 const moodOf = s => s.state === 'copying' && s.files ? `Copying ${s.files} ${s.files === 1 ? 'file' : 'files'}` : MOOD[s.state] || 'Not known';
 const rankOf = s => s.kind === 'master' ? 'Master' : 'Slave ' + servers.list.indexOf(s);
+const bossName = s => s.name === 'Master' ? 'The master' : s.name;
 /** The bar across the top while the master isn't in charge, and the order of the servers in the side bar. */
 function drawServers() {
   const now = JSON.stringify([servers.list, servers.here, servers.held, servers.lost, S.me?.id, S.me?.role, $('#app').hidden]); if (now === S.fleet) return; S.fleet = now;
   const bar = $('#banner'), all = servers.list, many = all.length > 1, mine = servers.me(), master = all[0], owner = S.me?.role === 'owner';
   let text = '';
   if (S.me && !$('#app').hidden) {
-    if (servers.lost && many) { const up = all.filter(s => s.state !== 'off' && s !== mine).length; text = [h('b', null, `Lost ${mine ? mine.name : 'the server'}.`), up ? ' Moving you to another server as soon as one takes over.' : ' Looking for another server.']; }
-    else if (servers.away() && mine) text = [h('b', null, `You're on ${mine.name}, slave ${all.indexOf(mine)}.`), servers.held ? ' The master handed over to it.' : master.state === 'back' ? ' The master is back. Everyone moves over soon, once no one is in a call.' : ' The master is down.'];
+    if (servers.lost && many) { const up = all.filter(s => s.state !== 'off' && s !== mine).length; text = [h('b', null, `Lost ${mine ? mine.name === 'Master' ? 'the master' : mine.name : 'the server'}.`), up ? ' Moving you to another server as soon as one takes over.' : ' Looking for another server.']; }
+    else if (servers.away() && mine) text = [h('b', null, `You're on ${mine.name}, slave ${all.indexOf(mine)}.`), ' ' + bossName(master) + (servers.held ? ' handed over to it.' : master.state === 'back' ? ' is back. Everyone moves over soon, once no one is in a call.' : ' is down.')];
   }
   bar.hidden = !text; document.body.classList.toggle('barred', !!text); bar.classList.toggle('lost', servers.lost);
   if (text) fill(bar, icon('server'), h('span', null, text), servers.away() && !servers.lost && master.state === 'back' && owner && h('button', { onclick: () => attempt(() => api('POST', '/servers/return')) }, 'Move back now'), h('button', { onclick: () => settings('servers') }, 'Servers'));
   const box = $('#servers'); box.hidden = !many || !S.me;
-  if (!box.hidden) fill(box, h('h2', null, 'Servers'), all.map((s, i) => h('button.server', { class: s === mine ? 'mine' : '', title: `${rankOf(s)}: ${s.name}, ${moodOf(s)}`, onclick: () => settings('servers') }, h('i.dot', { class: s.state || '' }), h('span', null, s.name === 'Master' ? 'Master' : `${i}. ${s.name}`), h('small', null, s === mine && !servers.lost ? 'You\'re here' : moodOf(s)))));
+  if (!box.hidden) fill(box, h('h2', null, 'Servers'), all.map((s, i) => h('button.server', { class: s === mine ? 'mine' : '', title: [`${rankOf(s)}: ${s.name}`, moodOf(s), s.version && 'version ' + s.version].filter(Boolean).join(', '), onclick: () => settings('servers') }, h('i.dot', { class: s.state || '' }), h('span', null, s.kind === 'slave' ? `${i}. ${s.name}` : s.name), h('small', null, s === mine && !servers.lost ? 'You\'re here' : moodOf(s)))));
   const sheet = $('.fleet')?.closest('dialog'); if (sheet && !sheet.contains(document.activeElement?.closest('input'))) sheet.redraw();
 }
 function serversPage() {
   const all = servers.list, mine = servers.me(), owner = S.me.role === 'owner', onMaster = !servers.away() && !servers.lost, go = work => attempt(work);
-  const card = (s, i) => h('div.box', null, h('i.dot', { class: s.state || '' }), h('div', null, h('b', null, s.name), s.kind === 'slave' && h('span.tag', null, `Slave ${i}`), s === mine && h('span.tag.zing', null, 'You\'re here'), h('small', null, [moodOf(s), s.url && new URL(s.url).host].filter(Boolean).join(', '))),
-    owner && onMaster && s.kind === 'slave' && h('span.acts', null, i > 1 && tap('arrow-up', `Move ${s.name} up`, () => go(() => api('PATCH', '/servers/' + s.id, { by: -1 }))), i < all.length - 1 && tap('arrow-down', `Move ${s.name} down`, () => go(() => api('PATCH', '/servers/' + s.id, { by: 1 }))),
+  const card = (s, i) => h('div.box', null, h('i.dot', { class: s.state || '' }), h('div', null, h('b', null, s.name), (s.kind === 'slave' || s.name !== 'Master') && h('span.tag', null, rankOf(s)), s === mine && h('span.tag.zing', null, 'You\'re here'), h('small', null, [moodOf(s), s.version && (s.state === 'off' ? 'last seen on version ' : 'version ') + s.version, s.url && new URL(s.url).host].filter(Boolean).join(', '))),
+    owner && onMaster && h('span.acts', null, tap('pencil', `Rename ${s.name}`, () => renameServer(s)), s.kind === 'slave' && [i > 1 && tap('arrow-up', `Move ${s.name} up`, () => go(() => api('PATCH', '/servers/' + s.id, { by: -1 }))), i < all.length - 1 && tap('arrow-down', `Move ${s.name} down`, () => go(() => api('PATCH', '/servers/' + s.id, { by: 1 }))),
       s.state === 'ready' && tap('repeat', `Hand over to ${s.name}`, async () => { if (await sure(`Hand over to ${s.name}?`, 'Everyone moves there, and calls drop for a few seconds. The master stays out until you move back. Use this before you update or restart the master.', 'Hand over')) go(() => api('POST', `/servers/${s.id}/handover`)); }),
-      tap('trash-2', `Remove ${s.name}`, async () => { if (await sure(`Remove ${s.name}?`, 'Its key stops working and it gets nothing new. The copy it already has stays on that machine until you delete it there.', 'Remove')) go(() => api('DELETE', '/servers/' + s.id)); })));
-  return [h('p', null, all.length > 1 ? 'If the server in charge goes down, the next one in this order takes over, and everyone moves there.' : 'A slave is a second {{app}} somewhere else. It keeps a copy of everything, and takes over if this server goes down.'), h('div.fleet', null, all.map(card)),
+      tap('trash-2', `Remove ${s.name}`, async () => { if (await sure(`Remove ${s.name}?`, 'Its key stops working and it gets nothing new. The copy it already has stays on that machine until you delete it there.', 'Remove')) go(() => api('DELETE', '/servers/' + s.id)); })]));
+  const lead = all.find(s => s.state === 'leading') || mine, behind = all.filter(s => s.version && lead?.version && s.version !== lead.version);
+  return [h('p', null, all.length > 1 ? 'If the server in charge goes down, the next one in this order takes over, and everyone moves there.' : 'A slave is a second {{app}} somewhere else. It keeps a copy of everything, and takes over if this server goes down.'), h('div.fleet', null, all.map(card)), behind.length > 0 && h('p.hint', null, `Not every server runs the same version. ${behind.map(s => s.name).join(' and ')} ${behind.length > 1 ? 'differ' : 'differs'} from ${lead.name}, which is in charge on ${lead.version}. Update them all, so nothing is missing when another one takes over.`),
     owner && servers.away() && master() && h('button.btn', { onclick: () => go(() => api('POST', '/servers/return')) }, 'Move everyone back to the master'),
     owner && onMaster && [h('h3', null, 'Add a slave'), h('p.hint', null, 'A slave gets everything: all messages, private chats, files and accounts. Only use a machine whose owner you trust.'),
       h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const f = e.target; go(async () => { const { key, url } = await api('POST', '/servers', { name: f.name.value }); f.reset(); f.name.blur(); newKey(key, url); }); } }, h('input', { name: 'name', placeholder: 'Name, like Garage', required: true, maxLength: 30, autocomplete: 'off', 'aria-label': 'Name of the new slave', style: { flex: '1', width: 'auto' } }), h('button.btn.zing', null, 'Make a key'))],
     owner && !onMaster && h('p.hint', null, 'Slaves can be added and changed while the master is in charge.')].flat();
   function master() { return all[0]?.state === 'back'; }
+}
+function renameServer(s) {
+  const d = sheet(`Rename ${s.name}`, () => [h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const name = e.target.name.value; attempt(async () => { await api('PATCH', '/servers/' + s.id, { name }); d.close(); }); } }, h('input', { name: 'name', value: s.name, required: true, maxLength: 30, autocomplete: 'off', 'aria-label': 'New name', style: { flex: '1', width: 'auto' } }), h('button.btn.zing', null, 'Rename'))]);
 }
 function newKey(key, url) {
   const lines = `MASTER_URL=${url}\nMASTER_KEY=${key}`;
@@ -1048,7 +1067,7 @@ async function settings(start) {
       h('label', null, 'Background noise', h('select', { onchange: e => { call.set('noise', e.target.value); d.redraw(); } }, [['strong', 'Remove as much as possible'], ['standard', 'Remove a little'], ['off', 'Leave it in, for music']].map(([v, t]) => h('option', { value: v, selected: (call.prefs.noise || 'strong') === v }, t))), h('span.hint', null, 'If others hear themselves when you are in a call, your microphone is picking up your speakers. Wear headphones.')),
       (call.prefs.noise || 'strong') !== 'off' && h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, h('input', { type: 'checkbox', checked: call.prefs.boost !== false, onchange: e => call.set('boost', e.target.checked) }), 'Turn my voice up when it\'s quiet (also turns up anything leaking in)'),
       !touch && h('label', null, 'Push to talk', h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, async k => { if (k) { call.prefs.pttCode = k.code; await call.set('ptt', /^(Key|Digit)/.test(k.code) ? k.code.slice(-1) : k.label.split(' + ').pop()); useKeys(); } d.redraw(); }) }, call.prefs.ptt ? `Hold ${call.prefs.ptt}` : 'Off. Click to choose a key'), call.prefs.ptt && h('button.btn', { style: { 'margin-top': '6px' }, onclick: async () => { await call.set('ptt', ''); useKeys(); d.redraw(); } }, 'Turn off')), h('span.hint', null, desktop ? 'Works everywhere, even in a game.' : 'Only works while this window is in front. Browsers don\'t allow more.'))]],
-      bell: ['Notifications', 'bell', () => [h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) { S.me.notify = e.target.value; d.redraw(); } } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), S.me.notify !== 'none' && noiseSetting('ding', () => d), noiseSetting('join', () => d), h('p.hint', null, 'Only for you, on this device, while {{app}} is open. Long sounds stop after five seconds.'), desktop ? null : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.')]],
+      bell: ['Notifications', 'bell', () => [h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) { S.me.notify = e.target.value; d.redraw(); } } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), S.me.notify !== 'none' && noiseSetting('ding', () => d), noiseSetting('join', () => d), h('p.hint', null, 'Only for you, on this device, while {{app}} is open. Long sounds stop after five seconds.'), desktop ? null : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.'), ...stillSetting(() => d)]],
       app: [desktop ? 'Windows app' : 'App', 'download', () => [!installed() && [h('button.btn', { onclick: () => install() }, icon('download'), 'Install {{app}}')], windowsApp(), ...desktopSettings(() => d), h('p.hint', null, `{{app}} ${S.version}`)]],
       ...((S.me.role === 'owner' || servers.list.length > 1) && { servers: ['Servers', 'server', () => serversPage()] }),
       ...(isAdmin() && { place: ['This place', 'house', () => [h('h3', null, 'Name'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), h('h3', null, 'GIFs and stickers'), h('p.hint', null, 'These come from KLIPY. To get a free key: sign up at ', h('a', { href: 'https://partner.klipy.com', target: '_blank', rel: 'noopener noreferrer' }, 'partner.klipy.com'), ', add a platform under API Keys, and paste its key here. A new key allows 100 requests an hour. Ask for Production there to lift that.'),
