@@ -129,10 +129,16 @@ const conns = new Set();
 const send = (c, m) => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify(m)); };
 const tell = (m, only) => { for (const c of conns) if (!only || only(c)) send(c, m); };
 const audience = c => conn => mayEnter(conn.user, c);
-const online = () => [...new Set([...conns].map(c => c.user.id))];
-/** People who are here, but haven't touched any of the devices they are here with for a while. */
-const idle = () => { const busy = new Set([...conns].filter(c => !c.idle).map(c => c.user.id)); return online().filter(id => !busy.has(id)); };
-let toldOnline = ''; const tellOnline = () => { const m = { t: 'online', online: online(), idle: idle() }, now = JSON.stringify(m); if (now === toldOnline) return; toldOnline = now; tell(m); };
+// A device says itself when it hasn't been touched for a while. A phone that was put away can't: it sleeps.
+const STILL = +(process.env.AWAY_SECONDS || 300) * 1000, left = c => !!c.idle || c.phone && !c.visible && !c.voice && Date.now() - c.at >= STILL;
+/** Who is here, who of them has left every device lying, and whose is a phone. It's about the device they used last. */
+function presence() {
+  const best = new Map();
+  for (const c of conns) { const b = best.get(c.user.id); if (!b || left(b) - left(c) > 0 || left(b) === left(c) && c.at > b.at) best.set(c.user.id, c); }
+  const who = test => [...best].filter(([, c]) => test(c)).map(([id]) => id).sort((a, b) => a - b);
+  return { online: who(() => true), idle: who(left), phones: who(c => c.phone) };
+}
+let toldOnline = ''; const tellOnline = () => { const m = { t: 'online', ...presence() }, now = JSON.stringify(m); if (now === toldOnline) return; toldOnline = now; tell(m); };
 const voices = () => [...conns].filter(c => c.voice).map(c => ({ user: c.user.id, ...c.voice }));
 // A private call is only shown to the two people in it.
 const tellVoices = () => { for (const c of conns) send(c, { t: 'voice', voices: voices().filter(v => mayEnter(c.user, channel(v.channel))) }); };
@@ -822,11 +828,11 @@ function upgrade(req, socket, head) {
   if (!me || !sameSite(req)) return socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n');
   if (/^\/rtc(\/|$)/.test(where)) return passUpgrade(req, socket, head);
   if (where !== '/live') return socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n');
-  wss.handleUpgrade(req, socket, head, ws => connected(ws, me));
+  wss.handleUpgrade(req, socket, head, ws => connected(ws, me, /[?&]on=phone\b/.test(req.url)));
 }
 
-function connected(ws, me) {
-  const c = { ws, user: me, session: me.hash, voice: null, visible: false, alive: true };
+function connected(ws, me, phone) {
+  const c = { ws, phone, at: Date.now(), user: me, session: me.hash, voice: null, visible: false, alive: true };
   conns.add(c);
   send(c, readyFor(c));
   tellOnline();
@@ -844,7 +850,7 @@ function connected(ws, me) {
 function readyFor(c) {
   const me = bySession(c.session) || c.user;
   return {
-    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), online: online(), idle: idle(), channels: channelsFor(me), unread: unread(me),
+    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), ...presence(), channels: channelsFor(me), unread: unread(me),
     sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), gifKey: db.setting('gif_key') || '', webSounds: !!db.setting('sound_key'), pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
     pass: passFor(c.session), servers: cluster.view(),
   };
@@ -852,8 +858,9 @@ function readyFor(c) {
 
 function heard(c, m) {
   if (!cluster.leading) return;
-  if (m.t === 'visible') c.visible = !!m.on;
-  else if (m.t === 'idle') { c.idle = !!m.on; tellOnline(); }
+  if (m.t === 'visible') { c.visible = !!m.on; c.at = Date.now(); tellOnline(); }
+  else if (m.t === 'idle') { c.idle = !!m.on; if (!c.idle) c.at = Date.now(); tellOnline(); }
+  else if (m.t === 'here') { c.at = Date.now(); tellOnline(); }
   else if (m.t === 'clock') send(c, { t: 'clock', sent: +m.sent, now: beatClock() });
   else if (m.t === 'read') markRead(c.user.id, enter(c.user, m.channel).id, int(m.last));
   else if (m.t === 'typing') {
@@ -909,7 +916,8 @@ function heard(c, m) {
 }
 
 setInterval(() => tell({ t: 'beat' }), 5000).unref();   // so that apps notice when this server is gone
-setInterval(() => { for (const c of conns) { if (!c.alive) c.ws.terminate(); else { c.alive = false; c.ws.ping(); } } }, 25_000).unref();
+setInterval(() => { for (const c of conns) { if (!c.alive) c.ws.terminate(); else { c.alive = false; c.ws.ping(); } } }, 12_000).unref();   // someone whose connection vanished is offline within half a minute
+setInterval(tellOnline, Math.min(5000, STILL / 4)).unref();
 function tidy() {
   if (!cluster.leading) return;
   sweepParts();

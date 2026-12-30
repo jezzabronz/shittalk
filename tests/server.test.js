@@ -39,7 +39,7 @@ const rest = (ms = 150) => new Promise(r => setTimeout(r, ms));
 let ids, text, voice;
 
 before(async () => {
-  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, RELEASES_URL: 'http://127.0.0.1:18119/', FREESOUND_URL: 'http://127.0.0.1:18118/', PORT, DATA_DIR: dir, LIVEKIT_URL: 'http://127.0.0.1:1', MAX_UPLOAD_MB: '1', LOOPS_KEPT_MS: '700' } });
+  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js'], { env: { ...process.env, AWAY_SECONDS: '1', RELEASES_URL: 'http://127.0.0.1:18119/', FREESOUND_URL: 'http://127.0.0.1:18118/', PORT, DATA_DIR: dir, LIVEKIT_URL: 'http://127.0.0.1:1', MAX_UPLOAD_MB: '1', LOOPS_KEPT_MS: '700' } });
   proc.stdout.on('data', d => { out += d; }); proc.stderr.on('data', d => { out += d; });
   for (let i = 0; i < 200 && !/join=/.test(out); i++) await rest(25);
   const first = code(out);
@@ -86,7 +86,14 @@ test('chat: send, reply, react, edit, delete, unread', async () => {
   assert.equal((await owner.call('DELETE', `/api/messages/${m.id}`)).status, 200, 'an admin can');
   assert.equal((await ann.get(`/api/channels/${text}/messages`)).messages.find(x => x.id === r.id).reply.id, 0);
 });
-test('a yellow dot only when every device somebody is here with lies untouched', async () => {
+test('a phone or a computer, whichever was used last, and a phone put away counts as left', async () => {
+  const phone = new Person(); phone.cookie = bob.cookie; phone.live = function () { this.got = []; this.ws = new WebSocket(base.replace('http', 'ws') + '/live?on=phone', { headers: { cookie: this.cookie } }); this.ws.on('message', d => this.got.push(JSON.parse(d))); return this.wait(m => m.t === 'ready'); };
+  const now = f => ann.wait(m => m.t === 'online' && f(m), 4000), B = ids.Bob, on = (p, i) => m => m.online.includes(B) && m.phones.includes(B) === p && m.idle.includes(B) === i; ann.got.length = 0;
+  await phone.live(); phone.say({ t: 'visible', on: true }); await now(on(true, false)); ann.got.length = 0; bob.say({ t: 'here' }); await now(on(false, false)); ann.got.length = 0; phone.say({ t: 'here' }); await now(on(true, false));
+  ann.got.length = 0; bob.say({ t: 'idle', on: true }); phone.say({ t: 'visible', on: false }); await rest(300); assert.ok(!ann.got.some(m => m.t === 'online' && m.idle.includes(B)), 'not at once'); await now(m => m.idle.includes(B));
+  ann.got.length = 0; phone.say({ t: 'visible', on: true }); await now(on(true, false)); ann.got.length = 0; phone.ws.close(); await now(on(false, true)); ann.got.length = 0; bob.say({ t: 'idle', on: false }); await now(on(false, false));
+});
+test('orange only when every device somebody is here with lies untouched', async () => {
   const two = new Person(); two.cookie = bob.cookie; await two.live(); const seen = on => ann.wait(m => m.t === 'online' && m.idle.includes(ids.Bob) === on); ann.got.length = 0;
   bob.say({ t: 'idle', on: true }); await rest(); assert.ok(!ann.got.some(m => m.t === 'online'), 'the other one is in use');
   two.say({ t: 'idle', on: true }); await seen(true); ann.got.length = 0; bob.say({ t: 'idle', on: false }); await seen(false);

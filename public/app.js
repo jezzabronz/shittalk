@@ -35,6 +35,7 @@ async function api(method, path, body) {
 const attempt = async work => { try { return await work(); } catch (e) { if (!e.fromServer) console.error(e); toast(e.fromServer ? e.message : 'Something went wrong'); return null; } };
 const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1000)) + ' kB' : (n / 1e6).toFixed(1) + ' MB';
 const touch = matchMedia('(pointer: coarse)').matches;
+const handheld = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
 const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const dayOf = t => new Date(t).toDateString();
 const dayName = t => { const d = dayOf(t), now = Date.now(); return d === dayOf(now) ? 'Today' : d === dayOf(now - 864e5) ? 'Yesterday' : new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); };
@@ -72,7 +73,7 @@ function gate() {
 }
 
 // ---------- What we know ----------
-const S = { users: new Map(), online: new Set(), idle: new Set(), channels: [], unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
+const S = { users: new Map(), online: new Set(), idle: new Set(), phones: new Set(), channels: [], unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 const desktop = window.desktop;   // only there in the Windows app
@@ -83,7 +84,7 @@ const phone = makePhone({   // only there in the Android app
   back() { const d = [...document.querySelectorAll('dialog[open]')].at(-1); if (d) d.close(); else if ($('#app').classList.contains('with-people') && innerWidth <= 1080) people(true); else if (S.deck) { S.deck = null; drawStage(); } else if ($('#app').classList.contains('in') && innerWidth <= 760) $('#back').click(); else phone.tell('home'); },
   share: m => shared(m), pushed() { const d = $('dialog.settings'); if (d && !d.contains(document.activeElement?.closest('input,select'))) d.redraw(); tips(); },
 });
-const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') talking(); else { if (call.state === 'off' && clips.on) endClip(); if (call.state === 'off' && loops.on) { quietKeys(); synth.stop(); mix.stop(); loops.stop(); } loops.level(); synth.level(); mix.level(); drawTop(); drawStage(); drawMe(); tellDesktop(); tellPhone(); } } });
+const call = makeCall({ api, toast, live: say, changed: only => { if (only === 'talking') { talking(); if (S.me && call.talking.has(String(S.me.id))) { still.spoke = Date.now(); if (still.on) judge(); } } else { if (call.state === 'off' && clips.on) endClip(); if (call.state === 'off' && loops.on) { quietKeys(); synth.stop(); mix.stop(); loops.stop(); } loops.level(); synth.level(); mix.level(); drawTop(); drawStage(); drawMe(); tellDesktop(); tellPhone(); } } });
 const loops = makeLoops({ say, prefs: call.prefs, call, changed: () => drawDeck(), moved: () => synth.retime() });
 const synth = makeSynth({ say, loops, prefs: call.prefs, call, lit: () => lightKeys() });
 const mix = makeMix({ loops, prefs: call.prefs, call, changed: () => drawMix(), failed: t => toast(`Couldn't load ${t.name}`) });
@@ -98,9 +99,10 @@ const mate = c => user(c.with.find(x => x !== S.me.id));
 const title = c => c.kind === 'dm' ? mate(c).name : c.name;
 const isAdmin = () => S.me.role !== 'member';
 const outranks = u => ({ member: 0, admin: 1, owner: 2 })[S.me.role] > ({ member: 0, admin: 1, owner: 2 })[u.role];
-/** Green: here. Yellow: here, but nothing touched for five minutes. */
-const presence = id => S.idle.has(id) ? 'on idle' : S.online.has(id) ? 'on' : '';
-const face = (u, s, on) => h('span.face', { class: on || '', style: { '--hue': u.hue, ...(s && { '--s': s + 'px' }) }, 'aria-hidden': 'true' }, u.avatar ? h('img', { src: '/files/' + u.avatar, alt: '' }) : [...u.name][0].toUpperCase());
+/** A small computer or phone. Green: in use. Orange: on, but nothing touched for five minutes. Nothing, and a grey face: offline. */
+const presence = id => !S.online.has(id) ? 'off' : 'on' + (S.phones.has(id) ? ' handheld' : '') + (S.idle.has(id) ? ' idle' : '');
+const whereabouts = id => !S.online.has(id) ? 'Offline' : `${S.idle.has(id) ? 'Away from' : 'On'} their ${S.phones.has(id) ? 'phone' : 'PC'}`;
+const face = (u, s, on) => h('span.face', { class: on || '', style: { '--hue': u.hue, ...(s && { '--s': s + 'px' }) }, 'aria-hidden': 'true' }, u.avatar ? h('img', { src: '/files/' + u.avatar, alt: '' }) : [...u.name][0].toUpperCase(), /^on/.test(on || '') && h('span.badge', null, icon(/handheld/.test(on) ? 'a-phone' : 'a-pc')));
 
 async function start() {
   dead = false; const bag = await servers.arrive(api); if (bag) S.bag = bag;
@@ -112,7 +114,7 @@ async function start() {
 }
 let last = 0, late = 0;   // when we last heard anything, so that a server that vanished without a word is noticed
 function connect() {
-  const mine = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live`); last = Date.now(); late = 0;
+  const mine = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live${handheld ? '?on=phone' : ''}`); last = Date.now(); late = 0;
   ws.onmessage = e => { last = Date.now(); late = 0; const m = JSON.parse(e.data); heard[m.t]?.(m); };
   ws.onclose = e => { if (ws === mine) lost(e.code); };
 }
@@ -131,10 +133,10 @@ const heard = {
   ready(m) {
     const again = !!S.me; retry = 0; S.told = false; document.body.classList.remove('lost'); if (call.state === 'off') call.wanted = 0;
     if (S.version && S.version !== m.version && call.state === 'off') return location.reload();
-    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), idle: new Set(m.idle), users: new Map(m.users.map(u => [u.id, u])) });
+    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), idle: new Set(m.idle), phones: new Set(m.phones), users: new Map(m.users.map(u => [u.id, u])) });
     $('#gate').hidden = true; $('#gate').replaceChildren(); $('#app').hidden = false; S.logs.clear();
-    say({ t: 'visible', on: !document.hidden }); if (still.on) say({ t: 'idle', on: true }); if (call.state === 'on') call.report();
-    servers.take(m.servers, m.pass); drawAll(); tellServers(); if (phone) { phone.look(); phone.tell('ready'); phone.tell('push', { key: m.pushKey }); tellPhone(); }
+    still.told = 0; say({ t: 'visible', on: !document.hidden }); if (still.on) say({ t: 'idle', on: true }); if (call.state === 'on') call.report();
+    servers.take(m.servers, m.pass); drawAll(); tellServers(); lookNewer(); if (phone) { phone.look(); phone.tell('ready'); phone.tell('push', { key: m.pushKey }); tellPhone(); }
     const bag = S.bag; S.bag = null; if (bag) { Object.assign(S.drafts, bag.drafts); }
     const asked = +/c=(\d+)/.exec(location.hash)?.[1]; history.replaceState(null, '', '/');
     const last = +localStorage.getItem('here'), first = chan(asked) || chan(bag?.here) || chan(S.here) || chan(last) || S.channels.find(c => c.kind === 'text') || S.channels[0];
@@ -153,7 +155,7 @@ const heard = {
   gone({ id, channel }) { const log = S.logs.get(channel); if (log) log.list = log.list.filter(x => x.id !== id); if (channel === S.here) drawLog('keep'); },
   typing({ channel, user: u }) { const k = channel + ':' + u; clearTimeout(S.typing.get(k)); S.typing.set(k, setTimeout(() => { S.typing.delete(k); drawTyping(); }, 4500)); drawTyping(); },
   users(m) { S.users = new Map(m.users.map(u => [u.id, u])); Object.assign(S.me, S.users.get(S.me.id)); drawAll(); drawLog('keep'); },
-  online(m) { S.online = new Set(m.online); S.idle = new Set(m.idle); drawLists(); drawPeople(); if (chan(S.here)?.kind === 'dm') drawTop(); },
+  online(m) { S.online = new Set(m.online); S.idle = new Set(m.idle); S.phones = new Set(m.phones); drawLists(); drawPeople(); if (chan(S.here)?.kind === 'dm') drawTop(); },
   channels(m) { S.channels = m.channels; if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
   voice(m) { const was = S.voices; for (const v of m.voices) if (v.rec && v.user !== S.me.id && v.channel === call.channel && !was.some(x => x.user === v.user && x.rec)) toast(`${user(v.user).name} is recording the call`); arrivals(was, m.voices); S.voices = m.voices; drawLists(); drawStage(); },
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
@@ -198,12 +200,12 @@ function drawMe() {
 function drawPeople() {
   if (!S.me) return;
   const all = [...S.users.values()].filter(u => !u.banned), on = all.filter(u => S.online.has(u.id)), off = all.filter(u => !S.online.has(u.id));
-  const row = u => h('button.person', { class: S.online.has(u.id) ? '' : 'away', title: S.idle.has(u.id) ? `${u.name} is away from their device` : null, onclick: () => profile(u.id) }, face(u, 34, presence(u.id)), h('span', null, u.name), u.role === 'owner' ? icon('crown') : u.role === 'admin' && icon('shield'));
-  fill($('#people'), h('h2', null, `Here now, ${on.length}`), ...on.map(row), ...(off.length ? [h('h2', null, `Not here, ${off.length}`), ...off.map(row)] : []));
+  const row = u => h('button.person', { class: S.online.has(u.id) ? '' : 'away', onclick: () => profile(u.id) }, face(u, 34, presence(u.id)), h('span', null, u.name, h('small', null, whereabouts(u.id))), u.role === 'owner' ? icon('crown') : u.role === 'admin' && icon('shield'));
+  fill($('#people'), h('h2', null, `Online, ${on.length}`), ...on.map(row), ...(off.length ? [h('h2', null, `Offline, ${off.length}`), ...off.map(row)] : []));
 }
 function newDm() {
   const others = [...S.users.values()].filter(u => u.id !== S.me.id && !u.banned);
-  const d = sheet('Who do you want to talk to?', () => others.length ? others.map(u => h('button.person', { onclick: () => { d.close(); dm(u.id); } }, face(u, 34, presence(u.id)), h('span', null, u.name))) : h('p.hint', null, 'Nobody else is here yet. Invite someone first.'));
+  const d = sheet('Who do you want to talk to?', () => others.length ? others.map(u => h('button.person', { onclick: () => { d.close(); dm(u.id); } }, face(u, 34, presence(u.id)), h('span', null, u.name, h('small', null, whereabouts(u.id))))) : h('p.hint', null, 'Nobody else is here yet. Invite someone first.'));
 }
 const dm = id => attempt(async () => { const { id: c } = await api('POST', '/dm', { user: id }); const go = () => chan(c) ? open(c) : setTimeout(go, 50); go(); });
 function editChannel(kind, c) {
@@ -238,7 +240,7 @@ function drawTop() {
   const c = chan(S.here); if (!c || !S.me) return;
   const inThis = call.channel === c.id, voice = c.kind === 'voice';
   fill($('#top'), tap('arrow-left', 'Back to channels', () => { S.drafts[S.here] = $('#composer textarea')?.value || ''; $('#app').classList.remove('in'); drawLists(); }, { id: 'back' }),
-    c.kind === 'dm' ? face(mate(c), 32, presence(mate(c).id)) : icon(voice ? 'volume-2' : 'hash'), h('h1', null, title(c)),
+    c.kind === 'dm' ? face(mate(c), 32, presence(mate(c).id)) : icon(voice ? 'volume-2' : 'hash'), h('h1', null, title(c), c.kind === 'dm' && h('small', null, whereabouts(mate(c).id))),
     c.kind === 'dm' && !inThis && tap('phone', 'Call ' + title(c), () => call.join(c.id)), (voice || c.kind === 'dm' && inThis) && tap('message-square', S.chatToo ? 'Hide the chat' : 'Show the chat', () => { S.chatToo = beside(!S.chatToo); drawStage(); drawTop(); drawLog('end'); seen(S.here); }, { 'aria-pressed': String(!!S.chatToo), class: !S.chatToo && S.unread[c.id] ? 'dot' : '' }),
     c.kind !== 'dm' && isAdmin() && tap('pencil', 'Change this channel', () => editChannel(c.kind, c)), tap('users', 'People', () => people(true)));
   const bar = $('#callbar'); bar.hidden = call.state === 'off' || inThis;
@@ -915,7 +917,7 @@ function profile(id) {
   const act = (what, body, note) => attempt(async () => { await api('POST', `/users/${id}/${what}`, body || {}); toast(note); d.close(); });
   const d = sheet(user(id).name, () => {
     const u = user(id), self = id === S.me.id;
-    return [h('div.line', null, face(u, 64), h('div.grow1', null, h('p', null, { owner: 'Owner', admin: 'Admin', member: 'Member' }[u.role]), h('p.hint', null, u.banned ? 'Banned' : S.idle.has(id) ? 'Here, but away from their device' : S.online.has(id) ? 'Here now' : 'Not here'))),
+    return [h('div.line', null, face(u, 64), h('div.grow1', null, h('p', null, { owner: 'Owner', admin: 'Admin', member: 'Member' }[u.role]), h('p.hint', null, u.banned ? 'Banned' : whereabouts(id)))),
       self ? h('button.btn', { onclick: () => { d.close(); settings(); } }, 'Your settings') : !u.banned && h('button.btn.zing', { onclick: () => { d.close(); dm(id); } }, icon('message-square'), 'Private chat'),
       !self && h('label', null, 'Their volume in calls, for you', h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.volumes[id] ?? 1, oninput: e => call.volume(id, +e.target.value) })),
       !self && isAdmin() && outranks(u) && [h('h3', null, 'Admin'), h('div.line', null,
@@ -968,15 +970,19 @@ setInterval(async () => {
 
 // ---------- Away from the device ----------
 // The Windows app knows when the whole computer was last touched, and so does Chrome or Edge if allowed. Otherwise only this page can be watched.
-const STILL = 5 * 60_000, still = { on: false, at: Date.now(), watch: null };
+const STILL = 5 * 60_000, still = { on: false, at: Date.now(), spoke: 0, told: 0, watch: null, gone: false };
 const setStill = on => { if (still.on === on) return; still.on = on; say({ t: 'idle', on }); };
-for (const e of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(e, () => { still.at = Date.now(); if (still.on && !still.watch && !desktop?.idle) setStill(false); }, { capture: true, passive: true });
-setInterval(async () => { if (desktop?.idle) setStill(await desktop.idle() * 1000 >= STILL); else if (!still.watch) setStill(Date.now() - still.at >= STILL); }, 5000);
+for (const e of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart']) addEventListener(e, () => used(), { capture: true, passive: true });
+/** Talking in a call counts as being there, even with nothing touched. */
+async function judge() { const now = Date.now(), quiet = desktop?.idle ? await desktop.idle() * 1000 >= STILL : still.watch ? still.gone : now - still.at >= STILL; setStill(quiet && now - still.spoke >= STILL); }
+/** Something was done right here. The server hears it now and then, to know which device is being used. */
+function used() { const now = still.at = Date.now(); if (still.on && !still.watch && !desktop?.idle) setStill(false); if (now - still.told > 20_000) { still.told = now; say({ t: 'here' }); } }
+setInterval(judge, 5000);
 async function watchDevice() {
-  try { const w = new IdleDetector(); w.addEventListener('change', () => setStill(w.userState === 'idle' || w.screenState === 'locked')); await w.start({ threshold: STILL }); still.watch = w; setStill(w.userState === 'idle' || w.screenState === 'locked'); } catch (e) { console.error(e); still.watch = null; }
+  try { const w = new IdleDetector(); const look = () => { still.gone = w.userState === 'idle' || w.screenState === 'locked'; judge(); }; w.addEventListener('change', look); await w.start({ threshold: STILL }); still.watch = w; look(); } catch (e) { console.error(e); still.watch = null; }
 }
 if ('IdleDetector' in window && !desktop) navigator.permissions.query({ name: 'idle-detection' }).then(p => p.state === 'granted' && watchDevice(), () => {});
-const stillSetting = d => [h('h3', null, 'Away'), h('p.hint', null, `Your dot turns yellow after five minutes without ${touch ? 'touching the screen' : 'the mouse or keyboard'}. ` + (desktop?.idle || still.watch ? 'Anything you do on this device counts.' : 'Here, only what you do in this window counts.')), !desktop && !still.watch && 'IdleDetector' in window && h('button.btn', { onclick: async () => { if (await IdleDetector.requestPermission().catch(() => 'denied') === 'granted') await watchDevice(); else toast('Your browser didn\'t allow it. You can change that in the site settings, next to the address.'); d().redraw(); } }, 'Count everything I do on this computer')];
+const stillSetting = d => [h('h3', null, 'Away'), h('p.hint', null, `Others see a green ${handheld ? 'phone' : 'PC'} on your picture. It turns orange after five minutes without ${touch ? 'touching the screen' : 'the mouse or keyboard'}, unless you're talking in a call. ` + (desktop?.idle || still.watch ? 'Anything you do on this device counts.' : 'Here, only what you do in this window counts.')), !desktop && !still.watch && 'IdleDetector' in window && h('button.btn', { onclick: async () => { if (await IdleDetector.requestPermission().catch(() => 'denied') === 'granted') await watchDevice(); else toast('Your browser didn\'t allow it. You can change that in the site settings, next to the address.'); d().redraw(); } }, 'Count everything I do on this computer')];
 
 // ---------- Windows app ----------
 const hotkeys = JSON.parse(localStorage.getItem('hotkeys') || '{}');
@@ -1001,9 +1007,22 @@ function desktopSettings(d) {
   if (!desktop) return [];
   const row = (what, label) => h('label', null, label, h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, k => { if (k) { hotkeys[what] = k; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); } d().redraw(); }) }, hotkeys[what]?.label || 'Off. Click to choose a key'), hotkeys[what] && h('button.btn', { style: { 'margin-top': '6px' }, onclick: () => { delete hotkeys[what]; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); d().redraw(); } }, 'Turn off')));
   const tick = (key, label) => { const box = h('input', { type: 'checkbox', onchange: () => desktop.settings({ [key]: box.checked }) }); desktop.settings().then(s => { box.checked = s[key]; if (s[key] === undefined) box.disabled = true; }); return h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, box, label); };
-  const news = h('div', { hidden: true, style: { display: 'none', gap: '8px' } }); Promise.all([desktop.settings(), api('GET', '/windows-app')]).then(([mine, w]) => { const n = v => String(v || '0').split('.').reduce((s, x) => s * 1000 + +x, 0); if (n(w.version) <= n(mine.version)) return; news.hidden = false; news.style.display = 'grid'; news.append(h('p', null, `A newer Windows app is out${mine.version ? `. You have ${mine.version}` : ''}.`), windowsLink(), h('p.hint', null, 'Quit the app, then run the download. Your settings stay.')); }).catch(() => {});
+  const news = h('div', { hidden: true, style: { display: 'none', gap: '8px' } }); Promise.all([desktop.settings(), api('GET', '/windows-app')]).then(([mine, w]) => { if (!isNewer(w.version, mine.version)) return; news.hidden = false; news.style.display = 'grid'; news.append(h('p', null, `A newer Windows app is out${mine.version ? `. You have ${mine.version}` : ''}.`), windowsLink(), h('p.hint', null, 'Quit the app, then run the download. Your settings stay.')); }).catch(() => {});
   return [news, row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows'), tick('tray', 'Keep running by the clock when I close the window'), h('p.hint', null, 'If this is off, closing the window quits the app. That ends your call, and you get no more popups until you open it again.')];
 }
+
+// ---------- A newer app ----------
+const isNewer = (a, b) => { const n = v => String(v || '0').split('.').reduce((s, x) => s * 1000 + +x, 0); return n(a) > n(b); };
+/** In the Windows and Android apps: is there a newer one? The bar at the top says so, and comes back a day after being put away. */
+async function lookNewer() {
+  if (!desktop && !phone || !S.me) return;
+  try {
+    const mine = desktop ? (await desktop.settings()).version : phone.version, w = await api('GET', desktop ? '/windows-app' : '/android-app'), [v, at] = (localStorage.getItem('newer') || '').split(' ');
+    S.newer = isNewer(w.version, mine) && !(v === w.version && Date.now() - at < 864e5) ? { mine, version: w.version, url: w.url } : null; drawServers();
+  } catch { /* another time */ }
+}
+setInterval(lookNewer, 36e5);
+const newerButtons = n => [h('a', { href: n.url, target: '_blank', rel: 'noopener noreferrer', onclick: () => toast(desktop ? 'Your browser downloads it. Then quit this app and run the download. Your settings stay.' : 'Open the download when it\'s ready. You stay signed in.') }, 'Download'), h('button', { onclick: () => { localStorage.setItem('newer', `${n.version} ${Date.now()}`); S.newer = null; drawServers(); } }, 'Later')];
 
 // ---------- Servers ----------
 const MOOD = { leading: 'In charge', ready: 'Ready', copying: 'Copying', off: 'Not reachable', old: 'Different version', back: 'Back', waiting: 'Starting' };
@@ -1012,15 +1031,17 @@ const rankOf = s => s.kind === 'master' ? 'Master' : 'Slave ' + servers.list.ind
 const bossName = s => s.name === 'Master' ? 'The master' : s.name;
 /** The bar across the top while the master isn't in charge, and the order of the servers in the side bar. */
 function drawServers() {
-  const now = JSON.stringify([servers.list, servers.here, servers.held, servers.lost, S.me?.id, S.me?.role, $('#app').hidden]); if (now === S.fleet) return; S.fleet = now;
+  const now = JSON.stringify([servers.list, servers.here, servers.held, servers.lost, S.me?.id, S.me?.role, S.newer, $('#app').hidden]); if (now === S.fleet) return; S.fleet = now;
   const bar = $('#banner'), all = servers.list, many = all.length > 1, mine = servers.me(), master = all[0], owner = S.me?.role === 'owner';
   let text = '';
   if (S.me && !$('#app').hidden) {
     if (servers.lost && many) { const up = all.filter(s => s.state !== 'off' && s !== mine).length; text = [h('b', null, `Lost ${mine ? mine.name === 'Master' ? 'the master' : mine.name : 'the server'}.`), up ? ' Moving you to another server as soon as one takes over.' : ' Looking for another server.']; }
     else if (servers.away() && mine) text = [h('b', null, `You're on ${mine.name}, slave ${all.indexOf(mine)}.`), ' ' + bossName(master) + (servers.held ? ' handed over to it.' : master.state === 'back' ? ' is back. Everyone moves over soon, once no one is in a call.' : ' is down.')];
   }
-  bar.hidden = !text; document.body.classList.toggle('barred', !!text); bar.classList.toggle('lost', servers.lost);
-  if (text) fill(bar, icon('server'), h('span', null, text), servers.away() && !servers.lost && master.state === 'back' && owner && h('button', { onclick: () => attempt(() => api('POST', '/servers/return')) }, 'Move back now'), h('button', { onclick: () => settings('servers') }, 'Servers'));
+  const news = !text && S.me && !$('#app').hidden && !servers.lost && S.newer;   // whatever is going on with the servers comes first
+  if (news) text = [h('b', null, `New ${desktop ? 'Windows' : 'Android'} app: ${news.version}.`), ` You have ${news.mine || 'an older one'}.`];
+  bar.classList.toggle('news', !!news); bar.hidden = !text; document.body.classList.toggle('barred', !!text); bar.classList.toggle('lost', servers.lost);
+  if (text) fill(bar, icon(news ? 'download' : 'server'), h('span', null, text), news ? newerButtons(news) : [servers.away() && !servers.lost && master.state === 'back' && owner && h('button', { onclick: () => attempt(() => api('POST', '/servers/return')) }, 'Move back now'), h('button', { onclick: () => settings('servers') }, 'Servers')]);
   const box = $('#servers'); box.hidden = !many || !S.me;
   if (!box.hidden) fill(box, h('h2', null, 'Servers'), all.map((s, i) => h('button.server', { class: s === mine ? 'mine' : '', title: [`${rankOf(s)}: ${s.name}`, moodOf(s), s.version && 'version ' + s.version].filter(Boolean).join(', '), onclick: () => settings('servers') }, h('i.dot', { class: s.state || '' }), h('span', null, s.kind === 'slave' ? `${i}. ${s.name}` : s.name), h('small', null, s === mine && !servers.lost ? 'You\'re here' : moodOf(s)))));
   const sheet = $('.fleet')?.closest('dialog'); if (sheet && !sheet.contains(document.activeElement?.closest('input'))) sheet.redraw();
@@ -1117,11 +1138,11 @@ const windowsApp = () => !desktop && !isIos && !/Android/.test(navigator.userAge
   h('p.hint', null, 'Windows will warn about an unknown publisher: choose More info, then Run anyway. When it asks for the address, enter ', h('b', null, location.origin), '.')];
 /** In the Android app: whether there is a newer one. Elsewhere: where to get it, even when the server can't look up the newest. */
 function androidApp() {
-  if (isIos) return null; const n = v => String(v || '0').split('.').reduce((s, x) => s * 1000 + +x, 0);
+  if (isIos) return null;
   const link = h('a.btn', { href: 'https://github.com/jezzabronz/shittalk/releases', target: '_blank', rel: 'noopener noreferrer' }, icon('download'), 'Download for Android'), news = h('div', { hidden: true, style: { display: 'none', gap: '12px' } });
   api('GET', '/android-app').then(a => {
     if (!a.version) return; link.href = a.url; link.append(` (${a.version}, ${Math.max(1, Math.round(a.size / 1e6))} MB)`);
-    if (phone && n(a.version) > n(phone.version)) { news.hidden = false; news.style.display = 'grid'; news.append(h('p', null, `A newer Android app is out. You have ${phone.version}.`), link, h('p.hint', null, 'Open the download to update. You stay signed in.')); }
+    if (phone && isNewer(a.version, phone.version)) { news.hidden = false; news.style.display = 'grid'; news.append(h('p', null, `A newer Android app is out. You have ${phone.version}.`), link, h('p.hint', null, 'Open the download to update. You stay signed in.')); }
   }, () => { /* the link still leads to the releases */ });
   if (phone) return [news, h('p.hint', null, `Android app ${phone.version}`), h('div.line', null, h('button.btn', { onclick: () => phone.tell('change') }, 'Use another server'))];
   return [h('h3', null, 'Android app'), h('p.hint', null, 'Real notifications you can answer from, your gallery, sharing from other apps, and calls that go on with the screen off. For Android 10 and newer.'), link,
@@ -1148,6 +1169,6 @@ function tips() {
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(r => { sw = r; if ('Notification' in window && Notification.permission === 'granted' && S.me) subscribe(); tips(); }, () => {});
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.channel) open(e.data.channel); });
-document.addEventListener('visibilitychange', () => { say({ t: 'visible', on: !document.hidden }); if (!document.hidden && S.here && S.me && atEnd()) seen(S.here); });
+document.addEventListener('visibilitychange', () => { say({ t: 'visible', on: !document.hidden }); if (!document.hidden) used(); if (!document.hidden && S.here && S.me && atEnd()) seen(S.here); });
 addEventListener('hashchange', () => { if (/join=/.test(location.hash) && !S.me) gate(); });
 start();
