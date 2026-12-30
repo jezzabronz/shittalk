@@ -1003,12 +1003,20 @@ function nextKey(button, done) {
   addEventListener('keyup', e => { if (/^(Control|Shift|Alt)/.test(e.code)) got(e, { code: e.code, label: e.code.replace(/(Left|Right)$/, ' ($1)').toLowerCase() }); }, how);
   if (desktop) addEventListener('mousedown', e => { if (e.button >= 3) got(e, { code: 'Mouse' + (e.button + 1), label: 'mouse button ' + (e.button + 1) }); }, how);
 }
+/** What the cross does. Windows apps before 0.1.5 can't ask, so there it's just on or off. */
+function closeSetting() {
+  const box = h('div', { style: { display: 'grid', gap: '12px' } }), hint = h('p.hint', null, 'Quitting ends your call, and you get no more popups until you open it again.');
+  desktop.settings().then(s => {
+    if (s.close) box.append(h('label', null, 'When I close the window', h('select', { onchange: e => desktop.settings({ close: e.target.value }) }, [['ask', 'Ask me'], ['tray', 'Keep running by the clock'], ['quit', 'Quit']].map(([v, t]) => h('option', { value: v, selected: s.close === v }, t)))), hint);
+    else box.append(h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, h('input', { type: 'checkbox', checked: !!s.tray, disabled: s.tray === undefined, onchange: e => desktop.settings({ tray: e.target.checked }) }), 'Keep running by the clock when I close the window'), hint);
+  }); return box;
+}
 function desktopSettings(d) {
   if (!desktop) return [];
   const row = (what, label) => h('label', null, label, h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, k => { if (k) { hotkeys[what] = k; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); } d().redraw(); }) }, hotkeys[what]?.label || 'Off. Click to choose a key'), hotkeys[what] && h('button.btn', { style: { 'margin-top': '6px' }, onclick: () => { delete hotkeys[what]; localStorage.setItem('hotkeys', JSON.stringify(hotkeys)); useKeys(); d().redraw(); } }, 'Turn off')));
   const tick = (key, label) => { const box = h('input', { type: 'checkbox', onchange: () => desktop.settings({ [key]: box.checked }) }); desktop.settings().then(s => { box.checked = s[key]; if (s[key] === undefined) box.disabled = true; }); return h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, box, label); };
   const news = h('div', { hidden: true, style: { display: 'none', gap: '8px' } }); Promise.all([desktop.settings(), api('GET', '/windows-app')]).then(([mine, w]) => { if (!isNewer(w.version, mine.version)) return; news.hidden = false; news.style.display = 'grid'; news.append(h('p', null, `A newer Windows app is out${mine.version ? `. You have ${mine.version}` : ''}.`), windowsLink(), h('p.hint', null, 'Quit the app, then run the download. Your settings stay.')); }).catch(() => {});
-  return [news, row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows'), tick('tray', 'Keep running by the clock when I close the window'), h('p.hint', null, 'If this is off, closing the window quits the app. That ends your call, and you get no more popups until you open it again.')];
+  return [news, row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows'), closeSetting()];
 }
 
 // ---------- A newer app ----------

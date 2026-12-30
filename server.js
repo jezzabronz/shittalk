@@ -11,7 +11,7 @@ import { openDb } from './db.js';
 import { token, hash, sign, same, hashPassword, checkPassword, limiter, livekitToken } from './auth.js';
 import { makeCluster } from './cluster.js';
 
-export const APP = 'Sh!ttalk';
+export const APP = 'Sh!tTalk';
 const VERSION = process.env.APP_VERSION || 'dev';
 const HERE = import.meta.dirname;
 const DAY = 86_400_000;
@@ -422,7 +422,7 @@ on('GET', '/api/search', ({ me, query }) => {
 });
 /** The newest Windows and Android apps on GitHub, asked for at most every ten minutes. If GitHub can't be reached, the last one known. */
 const REPO = 'https://github.com/jezzabronz/shittalk', RELEASES = process.env.RELEASES_URL || 'https://api.github.com/repos/jezzabronz/shittalk/releases?per_page=100';
-let windows = { version: '0.1.1', size: 121622041, url: REPO + '/releases/download/windows-v0.1.1/Shittalk-Setup-0.1.1.exe' }, android = { version: '0.1.0', size: 568996, url: REPO + '/releases/download/android-v0.1.0/Shittalk-0.1.0.apk' }, appsAt = 0, asking;
+let windows = { version: '0.1.5', size: 121622672, url: REPO + '/releases/download/windows-v0.1.5/Shittalk-Setup-0.1.5.exe' }, android = { version: '0.1.1', size: 568992, url: REPO + '/releases/download/android-v0.1.1/Shittalk-0.1.1.apk' }, appsAt = 0, asking;
 async function askApps() {
   try {
     const r = await fetch(RELEASES, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'shittalk' }, signal: AbortSignal.timeout(5000) }); if (!r.ok) throw new Error('GitHub answered ' + r.status);

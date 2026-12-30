@@ -1,12 +1,12 @@
-# Sh!ttalk for Android
+# Sh!tTalk for Android
 
-The same Sh!ttalk, with what a browser can't do on a phone:
+The same Sh!tTalk, with what a browser can't do on a phone:
 
 - Notifications that arrive when it's closed, and that you can answer from
 - A ringing phone when someone calls you, with Answer on it
 - Calls that go on while the screen is off or you are in another app, with Mute and Hang up in the notification
 - Pictures and videos straight from your gallery or camera. It only ever sees the ones you choose. iPhone-style HEIC pictures become JPEG, so everyone can see them
-- Sharing to Sh!ttalk from any other app, and downloads into the phone's Downloads
+- Sharing to Sh!tTalk from any other app, and downloads into the phone's Downloads
 
 **Download:** `Shittalk-….apk` from the [releases page](https://github.com/jezzabronz/shittalk/releases), on your phone. Android asks whether your browser may install apps: allow it. It needs Android 10 or newer, and Google Play services for notifications.
 The first time, it asks for your server's address or an invite link. It is an early version, and it doesn't update itself: Settings, Android app tells you when there is a new one.

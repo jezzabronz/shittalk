@@ -48,7 +48,7 @@ object Notes {
     private fun post(context: Context, tag: String, n: Notification) { try { NotificationManagerCompat.from(context).notify(tag, 0, n) } catch (_: SecurityException) { /* not allowed to */ } }
 
     fun show(context: Context, n: JSONObject) {
-        channels(context); val id = n.optInt("channel"); val tag = n.optString("tag").ifEmpty { "c$id" }; val title = n.optString("title", "Sh!ttalk"); val body = n.optString("body")
+        channels(context); val id = n.optInt("channel"); val tag = n.optString("tag").ifEmpty { "c$id" }; val title = n.optString("title", "Sh!tTalk"); val body = n.optString("body")
         if (tag.startsWith("ring")) return ring(context, n, id, tag, title)
         val who = person(context, n.optString("from").ifEmpty { title }, n.optString("face"), n.optInt("hue"))
         val me = Person.Builder().setName("You").build()

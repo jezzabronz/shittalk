@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain, shell, session, desktopCapturer, screen, nativeImage, powerMonitor } = require('electron');
+const { app, dialog, BrowserWindow, Tray, Menu, ipcMain, shell, session, desktopCapturer, screen, nativeImage, powerMonitor } = require('electron');
 const fs = require('node:fs'), path = require('node:path'), { pathToFileURL } = require('node:url');
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -7,11 +7,11 @@ if (process.env.SHITTALK_DATA) app.setPath('userData', process.env.SHITTALK_DATA
 if (!app.requestSingleInstanceLock()) app.quit();
 
 const WINDOWS = process.platform === 'win32', HOME = pathToFileURL(__dirname).href + '/', FILE = path.join(app.getPath('userData'), 'settings.json');
-let settings = { server: '', servers: [], popups: true, sound: true, tray: true };   // servers: the others that can take over from this one
+let settings = { server: '', servers: [], popups: true, sound: true, close: 'ask' };   // servers: the others that can take over from this one. close: ask, tray or quit
 try { settings = { ...settings, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; } catch { /* first start */ }
 const save = change => { Object.assign(settings, change); fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(settings, null, 2)); };
 
-let win, tray, popup, quitting = false, told = false, call = {};
+let win, tray, popup, quitting = false, told = false, asking = false, call = {};
 const icon = nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
 const web = (preload = 'preload.js') => ({ preload: path.join(__dirname, preload), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true });
 const origin = u => { try { return new URL(u).origin; } catch { return ''; } };
@@ -29,17 +29,31 @@ function screenPage(problem) { win.loadFile('setup.html', { query: { server: set
 function visit(hash = '') { win.loadURL(settings.server + '/' + hash).catch(() => {}); }
 
 function open() {
-  win = new BrowserWindow({ width: 1280, height: 820, minWidth: 380, minHeight: 480, title: 'Sh!ttalk', icon, backgroundColor: '#17181b', show: false, autoHideMenuBar: true, webPreferences: web() });
+  win = new BrowserWindow({ width: 1280, height: 820, minWidth: 380, minHeight: 480, title: 'Sh!tTalk', icon, backgroundColor: '#17181b', show: false, autoHideMenuBar: true, webPreferences: web() });
   win.removeMenu();
   const w = win.webContents;
   win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
-  win.on('close', e => { if (quitting) return; if (!settings.tray) { quitting = true; app.quit(); return; } e.preventDefault(); win.hide(); if (!told && settings.popups) { told = true; pop({ title: 'Still running', text: 'Sh!ttalk is by the clock. Right-click it to quit.' }); } });
+  win.on('close', e => { if (quitting) return; e.preventDefault(); closing(); });
   w.on('will-navigate', (e, url) => { if (!ours(url)) { e.preventDefault(); outside(url); } });
   w.setWindowOpenHandler(({ url }) => { if (ours(url)) w.downloadURL(url); else outside(url); return { action: 'deny' }; });
   w.on('did-fail-load', (e, code, text, url, main) => { if (main && code !== -3 && !local(url)) elsewhere(); });
   w.on('before-input-event', (e, k) => { if (k.type !== 'keyDown') return; if (k.key === 'F5' || k.control && k.key.toLowerCase() === 'r') { e.preventDefault(); w.reload(); } else if (k.key === 'F11') win.setFullScreen(!win.isFullScreen()); else if (k.control && k.shift && k.key.toLowerCase() === 'i') w.toggleDevTools(); });
   w.on('did-navigate', () => { keys.set({}); call = {}; menu(); });
   if (settings.server) visit(); else screenPage();
+}
+/** The cross: quit, or keep running by the clock? */
+async function closing() {
+  let how = settings.close;
+  if (how !== 'tray' && how !== 'quit') {
+    if (asking) return; asking = true;
+    const { response, checkboxChecked } = await dialog.showMessageBox(win, {
+      type: 'question', title: 'Sh!tTalk', message: 'Quit Sh!tTalk, or keep it running?', noLink: true, buttons: ['Keep running', 'Quit', 'Cancel'], defaultId: 0, cancelId: 2, checkboxLabel: 'Don\'t ask again',
+      detail: 'If it keeps running, it sits next to the clock and you still get popups and calls.' + (call.on ? ' You\'re in a call: quitting ends it.' : ''),
+    }).finally(() => { asking = false; });
+    how = ['tray', 'quit'][response]; if (!how) return;
+    if (checkboxChecked) save({ close: how });
+  } else if (how === 'tray' && !told && settings.popups) { told = true; pop({ title: 'Still running', text: 'Sh!tTalk is by the clock. Right-click it to quit.' }); }
+  if (how === 'tray') win.hide(); else { quitting = true; app.quit(); }
 }
 /** The server is gone. Is one of the others in charge? */
 async function elsewhere() {
@@ -51,9 +65,9 @@ const outside = url => { if (/^https?:$/.test((() => { try { return new URL(url)
 // ---------- By the clock ----------
 function menu() {
   if (!tray) return;
-  tray.setToolTip(call.on ? `Sh!ttalk, in a call${call.muted ? ', muted' : ''}` : 'Sh!ttalk');
+  tray.setToolTip(call.on ? `Sh!tTalk, in a call${call.muted ? ', muted' : ''}` : 'Sh!tTalk');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open Sh!ttalk', click: show }, { type: 'separator' },
+    { label: 'Open Sh!tTalk', click: show }, { type: 'separator' },
     { label: 'Mute', type: 'checkbox', checked: !!call.muted, enabled: !!call.on, click: () => tell('key', 'mute') },
     { label: 'Stop hearing', type: 'checkbox', checked: !!call.deaf, enabled: !!call.on, click: () => tell('key', 'deafen') }, { type: 'separator' },
     { label: 'Use a different server', click: () => { show(); screenPage(); } },
@@ -106,7 +120,7 @@ app.whenReady().then(() => {
   on('server', local, async text => {
     let u; const typed = String(text).trim(); try { u = new URL(/^https?:\/\//i.test(typed) ? typed : 'https://' + typed); } catch { return 'That doesn\'t look like an address.'; }
     if (!safe(u.href)) return 'The address needs to start with https.';
-    try { const r = await fetch(u.origin + '/health', { signal: AbortSignal.timeout(8000) }); if (!r.ok || (await r.json()).ok !== true) throw 0; } catch { return `Can't find Sh!ttalk at ${u.host}.`; }
+    try { const r = await fetch(u.origin + '/health', { signal: AbortSignal.timeout(8000) }); if (!r.ok || (await r.json()).ok !== true) throw 0; } catch { return `Can't find Sh!tTalk at ${u.host}.`; }
     save({ server: u.origin, servers: [] }); visit(/^#(join|c)=[\w-]+$/.test(u.hash) ? u.hash : ''); return '';
   });
   on('sources', local, () => sources()); on('choose', local, (id, sound) => { if (typeof sound === 'boolean') save({ sound }); choose?.(id); });
@@ -118,9 +132,10 @@ app.whenReady().then(() => {
   on('servers', ours, list => { if (Array.isArray(list)) save({ servers: [...new Set(list.filter(safe).map(origin))].filter(u => u !== settings.server).slice(0, 12) }); });
   on('settings', ours, change => {
     if (typeof change?.popups === 'boolean') save({ popups: change.popups });
-    if (typeof change?.tray === 'boolean') save({ tray: change.tray });
+    if (['ask', 'tray', 'quit'].includes(change?.close)) save({ close: change.close });
+    if (typeof change?.tray === 'boolean') save({ close: change.tray ? 'tray' : 'quit' });   // what servers before 0.15.1 send
     if (typeof change?.start === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: change.start, args: ['--hidden'] });
-    return { popups: settings.popups, tray: settings.tray, start: app.isPackaged && app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin, version: app.getVersion() };
+    return { popups: settings.popups, close: settings.close, tray: settings.close !== 'quit', start: app.isPackaged && app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin, version: app.getVersion() };
   });
 
   open();

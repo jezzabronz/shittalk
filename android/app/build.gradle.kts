@@ -7,8 +7,8 @@ android {
         applicationId = "io.github.jezzabronz.shittalk"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         buildConfigField("boolean", "INSPECT", (System.getenv("INSPECT") == "1").toString())   // for testing the release build
     }
     signingConfigs {

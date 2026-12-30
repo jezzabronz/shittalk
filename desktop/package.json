@@ -1,8 +1,8 @@
 {
   "name": "shittalk-desktop",
   "productName": "Shittalk",
-  "version": "0.1.4",
-  "description": "Sh!ttalk for Windows",
+  "version": "0.1.5",
+  "description": "Sh!tTalk",
   "author": "jezzabronz",
   "license": "MIT",
   "private": true,
@@ -17,6 +17,6 @@
     "asarUnpack": ["**/*.node"],
     "npmRebuild": false,
     "win": { "target": "nsis", "icon": "icon.png" },
-    "nsis": { "oneClick": true, "perMachine": false, "artifactName": "Shittalk-Setup-${version}.${ext}", "shortcutName": "Shittalk", "deleteAppDataOnUninstall": false }
+    "nsis": { "oneClick": true, "perMachine": false, "artifactName": "Shittalk-Setup-${version}.${ext}", "shortcutName": "Sh!tTalk", "uninstallDisplayName": "Sh!tTalk ${version}", "deleteAppDataOnUninstall": false }
   }
 }

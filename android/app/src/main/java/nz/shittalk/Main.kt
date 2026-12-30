@@ -51,7 +51,7 @@ import org.json.JSONObject
 import java.net.URLDecoder
 import kotlin.concurrent.thread
 
-/** The one window: Sh!ttalk itself in a web view, and whatever only the phone can do around it. */
+/** The one window: Sh!tTalk itself in a web view, and whatever only the phone can do around it. */
 class Main : Activity() {
     private lateinit var store: Store
     private lateinit var frame: FrameLayout
@@ -104,20 +104,20 @@ class Main : Activity() {
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(28), dp(28), dp(28), dp(28))
                 addView(ImageView(context).apply { setImageResource(R.mipmap.icon) }, LinearLayout.LayoutParams(dp(92), dp(92)))
-                addView(TextView(context).apply { text = "Welcome to Sh!ttalk"; textSize = 28f; setTextColor(getColor(R.color.ink)); typeface = android.graphics.Typeface.DEFAULT_BOLD; setPadding(0, dp(18), 0, dp(8)) })
+                addView(TextView(context).apply { text = "Welcome to Sh!tTalk"; textSize = 28f; setTextColor(getColor(R.color.ink)); typeface = android.graphics.Typeface.DEFAULT_BOLD; setPadding(0, dp(18), 0, dp(8)) })
                 addView(TextView(context).apply { text = "Paste your invite link, or type the address of your server."; textSize = 17f; setTextColor(getColor(R.color.dim)); setPadding(0, 0, 0, dp(18)) })
                 addView(box, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)); addView(bad); addView(go, LinearLayout.LayoutParams(MATCH_PARENT, dp(56)).apply { topMargin = dp(14) })
             })
         }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
-    /** Makes an address of what somebody typed, and looks whether there is a Sh!ttalk there. */
+    /** Makes an address of what somebody typed, and looks whether there is a Sh!tTalk there. */
     private fun find(typed: String, done: (String?, String) -> Unit) {
         val t = typed.trim(); val url = if (Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(t)) t else "https://$t"; val base = Store.origin(url)
         if (t.isEmpty() || base.isEmpty()) return done(null, if (url.startsWith("http://", true)) "The address has to start with https" else "That doesn't look like an address")
         thread {
             val ok = runCatching { store.api("GET", "/health", null, base).optBoolean("ok") }
             val join = Regex("#join=[\\w-]+").find(url)?.value.orEmpty()
-            runOnUiThread { if (ok.getOrDefault(false)) done("$base/$join", "") else done(null, if (ok.isSuccess || ok.exceptionOrNull() is Store.Refused) "There is no Sh!ttalk at that address" else "Can't reach that address. Check it, and your internet.") }
+            runOnUiThread { if (ok.getOrDefault(false)) done("$base/$join", "") else done(null, if (ok.isSuccess || ok.exceptionOrNull() is Store.Refused) "There is no Sh!tTalk at that address" else "Can't reach that address. Check it, and your internet.") }
         }
     }
 
@@ -276,7 +276,7 @@ class Main : Activity() {
             val need = buildList { if (mic) { add(RECORD_AUDIO); if (Build.VERSION.SDK_INT >= 31) add(BLUETOOTH_CONNECT) }; if (cam) add(CAMERA) }
             runOnUiThread { permit(need.toTypedArray()) {
                 val may = r.resources.filter { when (it) { PermissionRequest.RESOURCE_AUDIO_CAPTURE -> checkSelfPermission(RECORD_AUDIO) == PERMISSION_GRANTED; PermissionRequest.RESOURCE_VIDEO_CAPTURE -> checkSelfPermission(CAMERA) == PERMISSION_GRANTED; PermissionRequest.RESOURCE_MIDI_SYSEX -> true; else -> false } }
-                if (may.isEmpty()) { r.deny(); toast("Allow the ${if (mic) "microphone" else "camera"} in the phone's settings, under Apps, Sh!ttalk") } else r.grant(may.toTypedArray())
+                if (may.isEmpty()) { r.deny(); toast("Allow the ${if (mic) "microphone" else "camera"} in the phone's settings, under Apps, Sh!tTalk") } else r.grant(may.toTypedArray())
             } }
         }
         override fun onShowFileChooser(v: WebView, done: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean { choosing?.onReceiveValue(null); choosing = done; many = p.mode == FileChooserParams.MODE_OPEN_MULTIPLE; choose(p.acceptTypes.flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }); return true }
@@ -288,7 +288,7 @@ class Main : Activity() {
     companion object {
         private const val PICK = 1; private const val SHOOT = 2
         @SuppressLint("StaticFieldLeak") private var now: Main? = null
-        /** Whether somebody has Sh!ttalk in front of them. */
+        /** Whether somebody has Sh!tTalk in front of them. */
         @Volatile var looking = false
         fun tell(m: JSONObject) { now?.let { a -> a.runOnUiThread { a.say(m) } } }
         fun pushed(on: Boolean, why: String = "") = tell(JSONObject().put("t", "pushed").put("on", on).put("why", why))

@@ -1,4 +1,4 @@
-# Sh!ttalk
+# Sh!tTalk
 
 Chat, voice, video and screen sharing for you and your friends, on your own server. It runs in the browser and can be installed like an app on phones and computers. People join with an invite link.
 
@@ -96,10 +96,10 @@ Microphones, cameras and screen sharing only work over https. To try calls at ho
 
 ## A second server
 
-A slave is another Sh!ttalk somewhere else, with its own address and internet connection. It keeps a full copy, and takes over when the master is gone. You can have several, in an order you choose.
+A slave is another Sh!tTalk somewhere else, with its own address and internet connection. It keeps a full copy, and takes over when the master is gone. You can have several, in an order you choose.
 
 1. On the master, set `PUBLIC_URL`. Then open Settings, Servers, give the slave a name and choose **Make a key**.
-2. On the other machine, install Sh!ttalk as above with an empty `data` folder, its own `SERVER_ADDRESS`, `PUBLIC_URL`, https and forwarded ports. Before you start it, put the master's address and the key in `MASTER_URL` and `MASTER_KEY` in its `.env`.
+2. On the other machine, install Sh!tTalk as above with an empty `data` folder, its own `SERVER_ADDRESS`, `PUBLIC_URL`, https and forwarded ports. Before you start it, put the master's address and the key in `MASTER_URL` and `MASTER_KEY` in its `.env`.
 3. Wait until the list of servers shows it as Ready.
 
 What happens then:
@@ -115,7 +115,7 @@ Good to know:
 - Settings, Servers shows the version each server runs, and the owner can rename them there, the master too.
 - Run the same version on all of them. With different versions, a slave keeps its copy but gets nothing new.
 - If the master dies suddenly, the last second or so may only turn up once it is back.
-- Someone who has never opened Sh!ttalk in that browser can't be sent on by a server that is down. Give them the slave's address.
+- Someone who has never opened Sh!tTalk in that browser can't be sent on by a server that is down. Give them the slave's address.
 - The first time at a new address, browsers ask for the microphone again.
 - It is not a backup. Whatever is deleted is deleted everywhere.
 

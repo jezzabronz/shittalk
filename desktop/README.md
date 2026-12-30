@@ -1,6 +1,6 @@
-# Sh!ttalk for Windows
+# Sh!tTalk for Windows
 
-The same Sh!ttalk, in its own window, with hotkeys that work inside games, chat popups and its own screen picker.
+The same Sh!tTalk, in its own window, with hotkeys that work inside games, chat popups and its own screen picker.
 It asks for the server's address, or an invite link, the first time it opens.
 
 **Download:** `Shittalk-Setup-….exe` from the [releases page](https://github.com/jezzabronz/shittalk/releases). It isn't signed, so Windows warns about an unknown publisher: choose **More info**, then **Run anyway**.
