@@ -3,3 +3,5 @@ data/
 .env
 desktop/node_modules/
 desktop/dist/
+android/**/build/
+android/.gradle/

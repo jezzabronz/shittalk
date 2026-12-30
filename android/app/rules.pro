@@ -1,0 +1,3 @@
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn com.google.api.client.http.**
+-dontwarn org.joda.time.**

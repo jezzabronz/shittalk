@@ -161,10 +161,10 @@ function throwOut(id, why) {
 
 // ---------- Notifications ----------
 const PUSH_HOSTS = /^(fcm\.googleapis\.com|([\w-]+\.)*push\.services\.mozilla\.com|([\w-]+\.)*push\.apple\.com|([\w-]+\.)*notify\.windows\.com)$/;
-async function push(user, note) {
+async function push(user, note, seconds = DAY / 1000) {
   for (const s of db.all('SELECT * FROM push WHERE user = ?', user)) {
     try {
-      await webpush.sendNotification({ endpoint: s.endpoint, keys: JSON.parse(s.keys) }, JSON.stringify(note), { TTL: DAY / 1000, urgency: 'high', timeout: 10_000 });
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: JSON.parse(s.keys) }, JSON.stringify({ ...note, at: Date.now() }), { TTL: seconds, urgency: 'high', timeout: 10_000 });
     } catch (e) {
       if (e.statusCode === 404 || e.statusCode === 410) db.run('DELETE FROM push WHERE endpoint = ?', s.endpoint);
       else console.error('notification not sent:', e.statusCode || e.message);
@@ -177,7 +177,7 @@ function notify(c, from, text, filesCount, gif) {
   for (const u of db.all('SELECT * FROM users WHERE banned = 0 AND id != ?', from.id)) {
     if (!mayEnter(u, c) || looking.has(u.id) || u.notify === 'none') continue;
     if (u.notify === 'mentions' && c.kind !== 'dm' && !mentions(text, u.name)) continue;
-    push(u.id, { title: c.kind === 'dm' ? from.name : `${from.name} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id });
+    push(u.id, { title: c.kind === 'dm' ? from.name : `${from.name} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id, from: from.name, face: from.avatar || '', hue: from.hue, ...(c.kind !== 'dm' && { room: c.name }) });
   }
 }
 
@@ -414,18 +414,20 @@ on('GET', '/api/search', ({ me, query }) => {
     ORDER BY m.id DESC LIMIT 31`, before, me.id, me.id, ...(one ? [one] : []), ...who, ...look.flatMap(w => [w, w, w]));
   return { more: rows.length > 30, messages: messageViews(rows.slice(0, 30)) };
 });
-/** The newest Windows app on GitHub, asked for at most every ten minutes. If GitHub can't be reached, the last one known. */
+/** The newest Windows and Android apps on GitHub, asked for at most every ten minutes. If GitHub can't be reached, the last one known. */
 const REPO = 'https://github.com/jezzabronz/shittalk', RELEASES = process.env.RELEASES_URL || 'https://api.github.com/repos/jezzabronz/shittalk/releases?per_page=100';
-let windows = { version: '0.1.1', size: 121622041, url: REPO + '/releases/download/windows-v0.1.1/Shittalk-Setup-0.1.1.exe' }, windowsAt = 0, asking;
-async function askWindows() {
+let windows = { version: '0.1.1', size: 121622041, url: REPO + '/releases/download/windows-v0.1.1/Shittalk-Setup-0.1.1.exe' }, android = {}, appsAt = 0, asking;
+async function askApps() {
   try {
     const r = await fetch(RELEASES, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'shittalk' }, signal: AbortSignal.timeout(5000) }); if (!r.ok) throw new Error('GitHub answered ' + r.status);
-    const found = (await r.json()).filter(x => !x.draft).flatMap(x => { const v = /^windows-v(\d+\.\d+\.\d+)$/.exec(x.tag_name)?.[1], a = v && x.assets.find(f => f.state === 'uploaded' && /^[\w.-]+\.exe$/.test(f.name) && f.browser_download_url.startsWith(REPO + '/releases/download/')); return a ? [{ version: v, size: a.size, url: a.browser_download_url }] : []; });
-    if (found.length) windows = found.sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }))[0];
-  } catch (e) { console.error('Could not look up the Windows app:', e.message); }
-  windowsAt = Date.now();
+    const all = await r.json(), newest = (tag, file) => all.filter(x => !x.draft).flatMap(x => { const v = tag.exec(x.tag_name)?.[1], a = v && x.assets.find(f => f.state === 'uploaded' && file.test(f.name) && f.browser_download_url.startsWith(REPO + '/releases/download/')); return a ? [{ version: v, size: a.size, url: a.browser_download_url }] : []; }).sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }))[0];
+    windows = newest(/^windows-v(\d+\.\d+\.\d+)$/, /^[\w.-]+\.exe$/) || windows; android = newest(/^android-v(\d+\.\d+\.\d+)$/, /^[\w.-]+\.apk$/) || android;
+  } catch (e) { console.error('Could not look up the newest apps:', e.message); }
+  appsAt = Date.now();
 }
-on('GET', '/api/windows-app', async () => { if (Date.now() - windowsAt > 600_000) await (asking ??= askWindows().finally(() => { asking = null; })); return windows; });
+const lookUp = async () => { if (Date.now() - appsAt > 600_000) await (asking ??= askApps().finally(() => { asking = null; })); };
+on('GET', '/api/windows-app', async () => { await lookUp(); return windows; });
+on('GET', '/api/android-app', async () => { await lookUp(); return android; });
 /** GIFs stay where they are: KLIPY's rules don't allow copies, so only the address is kept, and only theirs is accepted. */
 function gifOf(g) {
   if (g == null) return null;
@@ -870,7 +872,7 @@ function heard(c, m) {
         c.rang = Date.now();
         const other = ch.a === c.user.id ? ch.b : ch.a;
         tell({ t: 'ring', channel: ch.id, user: c.user.id }, x => x.user.id === other);
-        if (db.get('SELECT notify FROM users WHERE id = ? AND banned = 0', other)?.notify !== 'none') push(other, { title: `${c.user.name} is calling`, body: 'Tap to answer', channel: ch.id, tag: 'ring' + ch.id });
+        if (db.get('SELECT notify FROM users WHERE id = ? AND banned = 0', other)?.notify !== 'none') push(other, { title: `${c.user.name} is calling`, body: 'Tap to answer', channel: ch.id, tag: 'ring' + ch.id, from: c.user.name, face: c.user.avatar || '', hue: c.user.hue }, 40);   // no use ringing later
       }
       if (was !== ch.id) { db.run('UPDATE loops SET empty = NULL WHERE channel = ?', ch.id); send(c, loopView(ch.id)); send(c, crateView(ch.id)); send(c, mixView(ch.id)); }
     } else c.voice = null;

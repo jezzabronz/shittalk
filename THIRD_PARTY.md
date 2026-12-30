@@ -10,6 +10,7 @@
 - The symbols are from [Lucide](https://lucide.dev). ISC License, in `licences/lucide.txt`.
 - [ws](https://github.com/websockets/ws) and [web-push](https://github.com/web-push-libs/web-push) are installed when the image is built, with their own licences.
 - The Windows app is built with [Electron](https://www.electronjs.org) and [uiohook-napi](https://github.com/SnosMe/uiohook-napi) (MIT Licenses). uiohook-napi contains [libuiohook](https://github.com/kwhat/libuiohook), GNU Lesser General Public License 3 or later. The texts are in `desktop/licences` and are installed with the app.
+- The Android app uses [AndroidX](https://developer.android.com/jetpack/androidx), [Kotlin](https://kotlinlang.org), [Tink](https://github.com/tink-crypto/tink-java) and the [UnifiedPush](https://unifiedpush.org) connector and embedded distributor. Apache License 2.0, in `android/LICENSE-APACHE.txt`.
 
 The megaphone and the starter sounds were made for this project.
 

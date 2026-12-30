@@ -18,6 +18,7 @@ Chat, voice, video and screen sharing for you and your friends, on your own serv
 - Notifications
 - A second server that takes over when yours goes down, if you want one
 - An optional [Windows app](desktop/README.md) with hotkeys that work inside games
+- An optional [Android app](android/README.md) with real notifications, your gallery, and calls that go on with the screen off
 
 It is young software. Keep a backup of your `data` folder.
 
@@ -144,7 +145,7 @@ Everything is in the `data` folder: accounts, messages, files and keys. Stop the
 
 ## Privacy
 
-Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service. If you turn GIFs on, people's browsers load them straight from KLIPY, which sees their address and what they search for there. Online sounds also load straight from Freesound, which sees people's addresses, while your server does the searching. The server asks GitHub for the newest Windows app when someone opens that page in Settings.
+Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service, or Google's for the Android app. They are encrypted on the way, so that service can't read them. If you turn GIFs on, people's browsers load them straight from KLIPY, which sees their address and what they search for there. Online sounds also load straight from Freesound, which sees people's addresses, while your server does the searching. The server asks GitHub for the newest Windows and Android apps when someone opens that page in Settings.
 
 ## Build it yourself
 
