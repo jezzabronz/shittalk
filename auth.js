@@ -5,6 +5,8 @@ const slow = promisify(scrypt);
 const COST = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 
 export const token = (bytes = 32) => randomBytes(bytes).toString('base64url');
+export const sign = (secret, text) => createHmac('sha256', secret).update(text).digest('base64url');
+export const same = (a, b) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export const hash = t => createHash('sha256').update(t).digest('hex');
 
 export async function hashPassword(password) {

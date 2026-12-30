@@ -7,7 +7,7 @@ if (process.env.SHITTALK_DATA) app.setPath('userData', process.env.SHITTALK_DATA
 if (!app.requestSingleInstanceLock()) app.quit();
 
 const WINDOWS = process.platform === 'win32', HOME = pathToFileURL(__dirname).href + '/', FILE = path.join(app.getPath('userData'), 'settings.json');
-let settings = { server: '', popups: true, sound: true };
+let settings = { server: '', servers: [], popups: true, sound: true };   // servers: the others that can take over from this one
 try { settings = { ...settings, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }; } catch { /* first start */ }
 const save = change => { Object.assign(settings, change); fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(settings, null, 2)); };
 
@@ -16,7 +16,8 @@ const icon = nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
 const web = (preload = 'preload.js') => ({ preload: path.join(__dirname, preload), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true });
 const origin = u => { try { return new URL(u).origin; } catch { return ''; } };
 const local = u => !!u?.startsWith(HOME);
-const ours = u => !!settings.server && origin(u) === settings.server;
+const ours = u => !!settings.server && [settings.server, ...settings.servers].includes(origin(u));
+const safe = u => { try { const x = new URL(u); return x.protocol === 'https:' || /(^|\.)localhost$/.test(x.hostname); } catch { return false; } };
 // Only the chosen server's own page, or our own screens, may ask for anything.
 const from = (e, test) => e.senderFrame && e.senderFrame === e.sender.mainFrame && test(e.senderFrame.url);
 const on = (name, test, go) => ipcMain.handle(name, (e, ...a) => { if (!from(e, test)) throw new Error('Not allowed'); return go(...a); });
@@ -35,10 +36,15 @@ function open() {
   win.on('close', e => { if (quitting) return; e.preventDefault(); win.hide(); if (!told && settings.popups) { told = true; pop({ title: 'Still running', text: 'Sh!ttalk is by the clock. Right-click it to quit.' }); } });
   w.on('will-navigate', (e, url) => { if (!ours(url)) { e.preventDefault(); outside(url); } });
   w.setWindowOpenHandler(({ url }) => { if (ours(url)) w.downloadURL(url); else outside(url); return { action: 'deny' }; });
-  w.on('did-fail-load', (e, code, text, url, main) => { if (main && code !== -3 && !local(url)) screenPage('Can\'t reach ' + settings.server.replace('https://', '') + ' right now.'); });
+  w.on('did-fail-load', (e, code, text, url, main) => { if (main && code !== -3 && !local(url)) elsewhere(); });
   w.on('before-input-event', (e, k) => { if (k.type !== 'keyDown') return; if (k.key === 'F5' || k.control && k.key.toLowerCase() === 'r') { e.preventDefault(); w.reload(); } else if (k.key === 'F11') win.setFullScreen(!win.isFullScreen()); else if (k.control && k.shift && k.key.toLowerCase() === 'i') w.toggleDevTools(); });
   w.on('did-navigate', () => { keys.set({}); call = {}; menu(); });
   if (settings.server) visit(); else screenPage();
+}
+/** The server is gone. Is one of the others in charge? */
+async function elsewhere() {
+  const said = await Promise.all([settings.server, ...settings.servers].map(async u => { try { const r = await fetch(u + '/health', { signal: AbortSignal.timeout(4000) }); return r.ok && (await r.json()).leading === true ? u : ''; } catch { return ''; } })), up = said.find(Boolean);
+  if (up && up !== settings.server) win.loadURL(up + '/').catch(() => {}); else screenPage('Can\'t reach ' + settings.server.replace('https://', '') + ' right now.');
 }
 const outside = url => { if (/^https?:$/.test((() => { try { return new URL(url).protocol; } catch { return ''; } })())) shell.openExternal(url); };
 
@@ -99,15 +105,16 @@ app.whenReady().then(() => {
 
   on('server', local, async text => {
     let u; const typed = String(text).trim(); try { u = new URL(/^https?:\/\//i.test(typed) ? typed : 'https://' + typed); } catch { return 'That doesn\'t look like an address.'; }
-    if (u.protocol !== 'https:' && u.hostname !== 'localhost') return 'The address needs to start with https.';
+    if (!safe(u.href)) return 'The address needs to start with https.';
     try { const r = await fetch(u.origin + '/health', { signal: AbortSignal.timeout(8000) }); if (!r.ok || (await r.json()).ok !== true) throw 0; } catch { return `Can't find Sh!ttalk at ${u.host}.`; }
-    save({ server: u.origin }); visit(/^#(join|c)=[\w-]+$/.test(u.hash) ? u.hash : ''); return '';
+    save({ server: u.origin, servers: [] }); visit(/^#(join|c)=[\w-]+$/.test(u.hash) ? u.hash : ''); return '';
   });
   on('sources', local, () => sources()); on('choose', local, (id, sound) => { if (typeof sound === 'boolean') save({ sound }); choose?.(id); });
   on('card', local, id => { const c = cards.find(x => x.id === id); drop(id); if (!c) return; show(); if (c.channel) tell('open', c.channel); });
   on('popup', ours, m => { if (settings.popups) pop(m || {}); });
   on('keys', ours, list => keys.set(list));
   on('state', ours, c => { call = { on: !!c?.on, muted: !!c?.muted, deaf: !!c?.deaf }; menu(); });
+  on('servers', ours, list => { if (Array.isArray(list)) save({ servers: [...new Set(list.filter(safe).map(origin))].filter(u => u !== settings.server).slice(0, 12) }); });
   on('settings', ours, change => {
     if (typeof change?.popups === 'boolean') save({ popups: change.popups });
     if (typeof change?.start === 'boolean' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: change.start, args: ['--hidden'] });

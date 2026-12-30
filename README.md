@@ -16,6 +16,7 @@ Chat, voice, video and screen sharing for you and your friends, on your own serv
 - A looper in every call: record a beat, layer sounds on it together, and download the mix
 - Background noise removal, push to talk and a microphone test
 - Notifications
+- A second server that takes over when yours goes down, if you want one
 - An optional [Windows app](desktop/README.md) with hotkeys that work inside games
 
 It is young software. Keep a backup of your `data` folder.
@@ -78,6 +79,7 @@ Microphones, cameras and screen sharing only work over https. To try calls at ho
 | `PUBLIC_URL` | The https address people open. Used in invite links. | empty |
 | `INTERNET` | `1` once the two ports are forwarded, so calls work from outside | `0` |
 | `MAX_UPLOAD_MB` | The biggest file people can send. Big files go in pieces, so Cloudflare's 100 MB limit doesn't matter | `500` |
+| `MASTER_URL`, `MASTER_KEY` | Make this a slave of another server. See [A second server](#a-second-server) | empty |
 | `PORT` | Where your reverse proxy finds it | `8110` |
 | `TRIAL_PORT` | https for trying it at home | `8111` |
 
@@ -90,6 +92,30 @@ Microphones, cameras and screen sharing only work over https. To try calls at ho
 | 7880 TCP | The app talking to the call server | No |
 | 7881 TCP | Calls, when UDP is blocked | Yes |
 | 7882 UDP | Calls | Yes |
+
+## A second server
+
+A slave is another Sh!ttalk somewhere else, with its own address and internet connection. It keeps a full copy, and takes over when the master is gone. You can have several, in an order you choose.
+
+1. On the master, set `PUBLIC_URL`. Then open Settings, Servers, give the slave a name and choose **Make a key**.
+2. On the other machine, install Sh!ttalk as above with an empty `data` folder, its own `SERVER_ADDRESS`, `PUBLIC_URL`, https and forwarded ports. Before you start it, put the master's address and the key in `MASTER_URL` and `MASTER_KEY` in its `.env`.
+3. Wait until the list of servers shows it as Ready.
+
+What happens then:
+
+- After 20 seconds without the master, the first slave that has a full copy takes over. Everyone's app moves there by itself, stays signed in, and rejoins the call. People can post as usual.
+- When the master is back, it collects what it missed. Two minutes later everyone moves back, but never out of a call.
+- If both were in use at the same time, because only the line between them was down, messages from both are kept. Where a setting was changed on both, the master's wins.
+- Before updating or restarting the master, use **Hand over** in Settings, Servers. Everyone stays on the slave until you move them back.
+
+Good to know:
+
+- **A slave holds everything**: messages, private chats, files and accounts, and could sign in as anyone. Only use a machine whose owner you trust. Removing a slave stops its updates, but its copy stays until you delete it there.
+- Run the same version on all of them. With different versions, a slave keeps its copy but gets nothing new.
+- If the master dies suddenly, the last second or so may only turn up once it is back.
+- Someone who has never opened Sh!ttalk in that browser can't be sent on by a server that is down. Give them the slave's address.
+- The first time at a new address, browsers ask for the microphone again.
+- It is not a backup. Whatever is deleted is deleted everywhere.
 
 ## Internet speed
 

@@ -1,6 +1,7 @@
 import { makeCall } from '/call.js?v={{v}}';
 import { makeLoops, barOf } from '/loops.js?v={{v}}';
 import { makeMix } from '/mix.js?v={{v}}';
+import { makeServers } from '/servers.js?v={{v}}';
 import { makeClips } from '/clips.js?v={{v}}';
 import { makeSynth, SOUNDS as VOICES, SCALES, KIT, silent, lasts } from '/synth.js?v={{v}}';
 
@@ -25,9 +26,9 @@ const tap = (name, label, onclick, props = {}) => h('button.ghost', { type: 'but
 const toast = (text, action) => { const t = h('div.toast', null, text, action && h('button.btn.zing', { onclick: () => { t.remove(); action[1](); } }, action[0])); $('#toasts').append(t); setTimeout(() => t.remove(), action ? 20_000 : 5000); return t; };
 async function api(method, path, body) {
   let r;
-  try { r = await fetch('/api' + path, { method, headers: { 'x-shittalk': '1', ...(body && { 'content-type': 'application/json' }) }, body: body && JSON.stringify(body) }); } catch { throw Object.assign(new Error('Can\'t reach the server'), { fromServer: true }); }
+  try { r = await fetch('/api' + path, { method, headers: { 'x-shittalk': '1', ...(body && { 'content-type': 'application/json' }) }, body: body && JSON.stringify(body), ...(path === '/hello' && { signal: AbortSignal.timeout(5000) }) }); } catch { throw Object.assign(new Error('Can\'t reach the server'), { fromServer: true }); }
   const out = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(out.error || 'Something went wrong'), { fromServer: true, code: r.status });
+  if (!r.ok) throw Object.assign(new Error(out.error || 'Something went wrong'), { fromServer: true, code: r.status, leader: out.leader });
   return out;
 }
 const attempt = async work => { try { return await work(); } catch (e) { if (!e.fromServer) console.error(e); toast(e.fromServer ? e.message : 'Something went wrong'); return null; } };
@@ -48,18 +49,19 @@ const sure = (title, text, yes) => new Promise(ok => { const d = sheet(title, ()
 
 // ---------- Signing in ----------
 function gate() {
-  $('#app').hidden = true; const g = $('#gate'); g.hidden = false;
+  $('#app').hidden = true; const g = $('#gate'); g.hidden = false; servers.here = null; drawServers();
   const code = /join=([\w-]+)/.exec(location.hash)?.[1];
-  const form = (title, intro, fields, button, go) => {
+  let slave = ''; const form = (title, intro, fields, button, go) => {
     const bad = h('p.bad', { role: 'alert' }), b = h('button.btn.zing', null, button);
     g.replaceChildren(h('form', { onsubmit: async e => { e.preventDefault(); bad.textContent = ''; b.disabled = true; try { await go(Object.fromEntries(new FormData(e.target))); history.replaceState(null, '', '/'); start(); } catch (x) { bad.textContent = x.message; } b.disabled = false; } },
-      h('img', { src: '/icon.svg?v={{v}}', alt: '' }), h('h1', null, title), intro && h('p.hint', null, intro), fields, bad, b));
+      h('img', { src: '/icon.svg?v={{v}}', alt: '' }), h('h1', null, title), slave && h('p.hint', null, `This is ${slave}, a slave server. The master is down, and everything works here too.`), intro && h('p.hint', null, intro), fields, bad, b));
     g.querySelector('input')?.focus();
   };
   const name = h('label', null, 'Name', h('input', { name: 'name', required: true, minLength: 2, maxLength: 24, autocomplete: 'username', autocapitalize: 'none', spellcheck: false }));
   const pass = fresh => h('label', null, fresh ? 'New password' : 'Password', h('input', { name: 'password', type: 'password', required: true, minLength: fresh ? 10 : 1, autocomplete: fresh ? 'new-password' : 'current-password' }), fresh && h('span.hint', null, 'At least 10 characters'));
   const signIn = intro => form('Good to see you again', intro || 'New here? You need an invite link from someone inside.', [name, pass()], 'Sign in', d => api('POST', '/login', d));
-  if (!code) return signIn();
+  if (!code) signIn(); fetch('/health').then(r => r.json()).then(x => { if (x.server > 0 && x.leading) { slave = x.name; if (!code && !g.querySelector('[name=password]')?.value) signIn(); } }).catch(() => {});
+  if (!code) return;
   api('GET', '/invite/' + code).then(i => {
     const join = d => api('POST', '/join', { ...d, code });
     if (i.reset) form(`New password for ${i.reset}`, '', [pass(true)], 'Save and sign in', join);
@@ -78,6 +80,8 @@ const loops = makeLoops({ say, prefs: call.prefs, call, changed: () => drawDeck(
 const synth = makeSynth({ say, loops, prefs: call.prefs, call, lit: () => lightKeys() });
 const mix = makeMix({ loops, prefs: call.prefs, call, changed: () => drawMix(), failed: t => toast(`Couldn't load ${t.name}`) });
 const clips = makeClips({ loops, synth, mix, call, changed: () => drawStage(), full: () => endClip() });
+const servers = makeServers({ desktop, changed: () => drawServers(), old: () => { if (!S.oldApp) toast('Another server is in charge now, but this Windows app is too old to follow. Get the new one in Settings, or use your browser.'); S.oldApp = true; },
+  carry: () => { if (S.here) S.drafts[S.here] = $('#composer textarea')?.value || ''; return { here: S.here, drafts: Object.fromEntries(Object.entries(S.drafts).filter(([, t]) => t)), call: call.wanted || 0, muted: call.muted, deaf: call.deaf }; } });
 let told; const tellDesktop = () => { if (!desktop) return; const now = { on: call.state === 'on', muted: call.muted, deaf: call.deaf }; if (JSON.stringify(now) !== told) { told = JSON.stringify(now); desktop.state(now); } };
 const user = id => S.users.get(id) || { id, name: 'Someone', hue: 0, role: 'member' };
 const chan = id => S.channels.find(c => c.id === id);
@@ -88,31 +92,42 @@ const outranks = u => ({ member: 0, admin: 1, owner: 2 })[S.me.role] > ({ member
 const face = (u, s, on) => h('span.face', { class: on ? 'on' : '', style: { '--hue': u.hue, ...(s && { '--s': s + 'px' }) }, 'aria-hidden': 'true' }, u.avatar ? h('img', { src: '/files/' + u.avatar, alt: '' }) : [...u.name][0].toUpperCase());
 
 async function start() {
-  dead = false;
-  try { await api('GET', '/hello'); } catch (e) { if (e.code === 401) return gate(); if (!e.code) { toast(e.message); return setTimeout(start, 3000); } }
+  dead = false; const bag = await servers.arrive(api); if (bag) S.bag = bag;
+  try { await api('GET', '/hello'); } catch (e) {
+    if (e.code === 401) return gate();
+    if (await servers.seek(e.leader)) return connect(); if (servers.going) return; if (!S.told) toast(e.message); S.told = true; return setTimeout(start, 2000);
+  }
   connect();
 }
+let last = 0, late = 0;   // when we last heard anything, so that a server that vanished without a word is noticed
 function connect() {
-  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live`);
-  ws.onmessage = e => { const m = JSON.parse(e.data); heard[m.t]?.(m); };
-  ws.onclose = e => {
-    if (dead) return;
-    if (e.code === 4001) { call.state !== 'off' && call.leave(); return gate(); }
-    document.body.classList.add('lost'); if (retry === 2) toast('Lost the connection. Trying again.');
-    setTimeout(async () => { try { await api('GET', '/hello'); } catch (x) { if (x.code === 401) return gate(); } connect(); }, Math.min(15_000, 500 * 2 ** retry++) * (.7 + Math.random() * .6));
-  };
+  const mine = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live`); last = Date.now(); late = 0;
+  ws.onmessage = e => { last = Date.now(); late = 0; const m = JSON.parse(e.data); heard[m.t]?.(m); };
+  ws.onclose = e => { if (ws === mine) lost(e.code); };
+}
+setInterval(() => { if (last && ws?.readyState < 2 && Date.now() - last > 12_000 && ++late > 1) { const w = ws; ws = null; last = 0; w.close(); lost(); } }, 1500);
+function lost(code) {
+  if (dead || servers.going) return;
+  if (code === 4001) { call.state !== 'off' && call.leave(); return gate(); }
+  document.body.classList.add('lost'); servers.drop(); if (retry === 2 && servers.list.length < 2) toast('Lost the connection. Trying again.');
+  setTimeout(async () => {
+    try { await api('GET', '/hello'); } catch (x) { if (x.code === 401) return gate(); if (servers.list.length > 1 || x.leader) { if (!await servers.seek(x.leader)) { if (!servers.going) lost(); return; } } }
+    connect();
+  }, Math.min(servers.list.length > 1 ? 2500 : 15_000, 500 * 2 ** retry++) * (.7 + Math.random() * .6));
 }
 const heard = {
   ready(m) {
-    const again = !!S.me; retry = 0;
+    const again = !!S.me; retry = 0; S.told = false; document.body.classList.remove('lost'); if (call.state === 'off') call.wanted = 0;
     if (S.version && S.version !== m.version && call.state === 'off') return location.reload();
     Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), users: new Map(m.users.map(u => [u.id, u])) });
     $('#gate').hidden = true; $('#gate').replaceChildren(); $('#app').hidden = false; S.logs.clear();
     say({ t: 'visible', on: !document.hidden }); if (call.state === 'on') call.report();
-    drawAll();
+    servers.take(m.servers, m.pass); drawAll();
+    const bag = S.bag; S.bag = null; if (bag) { Object.assign(S.drafts, bag.drafts); }
     const asked = +/c=(\d+)/.exec(location.hash)?.[1]; history.replaceState(null, '', '/');
-    const last = +localStorage.getItem('here'), first = chan(asked) || chan(S.here) || chan(last) || S.channels.find(c => c.kind === 'text') || S.channels[0];
-    if (first) open(first.id, !again && !asked && innerWidth <= 760); if (!again) tips();
+    const last = +localStorage.getItem('here'), first = chan(asked) || chan(bag?.here) || chan(S.here) || chan(last) || S.channels.find(c => c.kind === 'text') || S.channels[0];
+    if (first) open(first.id, !again && !asked && !bag?.here && innerWidth <= 760); if (!again) tips();
+    if (bag?.call && chan(bag.call)) { call.muted = !!bag.muted; call.deaf = !!bag.deaf; call.join(bag.call); }
   },
   message({ message: m }) {
     const log = S.logs.get(m.channel); if (log?.later) { if (m.user === S.me.id && m.channel === S.here) latest(); } else if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
@@ -131,6 +146,7 @@ const heard = {
   voice(m) { const was = S.voices; for (const v of m.voices) if (v.rec && v.user !== S.me.id && v.channel === call.channel && !was.some(x => x.user === v.user && x.rec)) toast(`${user(v.user).name} is recording the call`); arrivals(was, m.voices); S.voices = m.voices; drawLists(); drawStage(); },
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
   loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, note(m) { synth.note(m); }, mix(m) { mix.take(m); }, crate(m) { mix.crate(m); }, clock(m) { loops.clock(m); },
+  servers(m) { servers.take(m.servers); }, move() { retry = 0; },
   place(m) { S.place = m.name; drawLists(); }, gifs(m) { S.gifKey = m.key; }, web(m) { S.webSounds = m.on; },
   hush() { call.stopSounds(); clips.hush(); },
   honk(m) { const s = m.web ? { ...m.web, emoji: '🌐' } : S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(srcOf(s), () => m.user === S.me.id && toast('That sound isn\'t online any more')); clips.honk(srcOf(s)); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
@@ -956,6 +972,44 @@ function desktopSettings(d) {
   return [news, row('mute', 'Mute, from anywhere'), row('deafen', 'Stop hearing, from anywhere'), h('p.hint', null, 'These, and push to talk, also work while you are in a game. If a game runs as administrator, Windows hides its keys from other apps.'), tick('popups', 'Show a popup when someone messages me'), tick('start', 'Start with Windows')];
 }
 
+// ---------- Servers ----------
+const MOOD = { leading: 'In charge', ready: 'Ready', copying: 'Copying', off: 'Not reachable', old: 'Different version', back: 'Back', waiting: 'Starting' };
+const moodOf = s => s.state === 'copying' && s.files ? `Copying ${s.files} ${s.files === 1 ? 'file' : 'files'}` : MOOD[s.state] || 'Not known';
+const rankOf = s => s.kind === 'master' ? 'Master' : 'Slave ' + servers.list.indexOf(s);
+/** The bar across the top while the master isn't in charge, and the order of the servers in the side bar. */
+function drawServers() {
+  const now = JSON.stringify([servers.list, servers.here, servers.held, servers.lost, S.me?.id, S.me?.role, $('#app').hidden]); if (now === S.fleet) return; S.fleet = now;
+  const bar = $('#banner'), all = servers.list, many = all.length > 1, mine = servers.me(), master = all[0], owner = S.me?.role === 'owner';
+  let text = '';
+  if (S.me && !$('#app').hidden) {
+    if (servers.lost && many) { const up = all.filter(s => s.state !== 'off' && s !== mine).length; text = [h('b', null, `Lost ${mine ? mine.name : 'the server'}.`), up ? ' Moving you to another server as soon as one takes over.' : ' Looking for another server.']; }
+    else if (servers.away() && mine) text = [h('b', null, `You're on ${mine.name}, slave ${all.indexOf(mine)}.`), servers.held ? ' The master handed over to it.' : master.state === 'back' ? ' The master is back. Everyone moves over soon, once no one is in a call.' : ' The master is down.'];
+  }
+  bar.hidden = !text; document.body.classList.toggle('barred', !!text); bar.classList.toggle('lost', servers.lost);
+  if (text) fill(bar, icon('server'), h('span', null, text), servers.away() && !servers.lost && master.state === 'back' && owner && h('button', { onclick: () => attempt(() => api('POST', '/servers/return')) }, 'Move back now'), h('button', { onclick: () => settings('servers') }, 'Servers'));
+  const box = $('#servers'); box.hidden = !many || !S.me;
+  if (!box.hidden) fill(box, h('h2', null, 'Servers'), all.map((s, i) => h('button.server', { class: s === mine ? 'mine' : '', title: `${rankOf(s)}: ${s.name}, ${moodOf(s)}`, onclick: () => settings('servers') }, h('i.dot', { class: s.state || '' }), h('span', null, s.name === 'Master' ? 'Master' : `${i}. ${s.name}`), h('small', null, s === mine && !servers.lost ? 'You\'re here' : moodOf(s)))));
+  const sheet = $('.fleet')?.closest('dialog'); if (sheet && !sheet.contains(document.activeElement?.closest('input'))) sheet.redraw();
+}
+function serversPage() {
+  const all = servers.list, mine = servers.me(), owner = S.me.role === 'owner', onMaster = !servers.away() && !servers.lost, go = work => attempt(work);
+  const card = (s, i) => h('div.box', null, h('i.dot', { class: s.state || '' }), h('div', null, h('b', null, s.name), s.kind === 'slave' && h('span.tag', null, `Slave ${i}`), s === mine && h('span.tag.zing', null, 'You\'re here'), h('small', null, [moodOf(s), s.url && new URL(s.url).host].filter(Boolean).join(', '))),
+    owner && onMaster && s.kind === 'slave' && h('span.acts', null, i > 1 && tap('arrow-up', `Move ${s.name} up`, () => go(() => api('PATCH', '/servers/' + s.id, { by: -1 }))), i < all.length - 1 && tap('arrow-down', `Move ${s.name} down`, () => go(() => api('PATCH', '/servers/' + s.id, { by: 1 }))),
+      s.state === 'ready' && tap('repeat', `Hand over to ${s.name}`, async () => { if (await sure(`Hand over to ${s.name}?`, 'Everyone moves there, and calls drop for a few seconds. The master stays out until you move back. Use this before you update or restart the master.', 'Hand over')) go(() => api('POST', `/servers/${s.id}/handover`)); }),
+      tap('trash-2', `Remove ${s.name}`, async () => { if (await sure(`Remove ${s.name}?`, 'Its key stops working and it gets nothing new. The copy it already has stays on that machine until you delete it there.', 'Remove')) go(() => api('DELETE', '/servers/' + s.id)); })));
+  return [h('p', null, all.length > 1 ? 'If the server in charge goes down, the next one in this order takes over, and everyone moves there.' : 'A slave is a second {{app}} somewhere else. It keeps a copy of everything, and takes over if this server goes down.'), h('div.fleet', null, all.map(card)),
+    owner && servers.away() && master() && h('button.btn', { onclick: () => go(() => api('POST', '/servers/return')) }, 'Move everyone back to the master'),
+    owner && onMaster && [h('h3', null, 'Add a slave'), h('p.hint', null, 'A slave gets everything: all messages, private chats, files and accounts. Only use a machine whose owner you trust.'),
+      h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const f = e.target; go(async () => { const { key, url } = await api('POST', '/servers', { name: f.name.value }); f.reset(); f.name.blur(); newKey(key, url); }); } }, h('input', { name: 'name', placeholder: 'Name, like Garage', required: true, maxLength: 30, autocomplete: 'off', 'aria-label': 'Name of the new slave', style: { flex: '1', width: 'auto' } }), h('button.btn.zing', null, 'Make a key'))],
+    owner && !onMaster && h('p.hint', null, 'Slaves can be added and changed while the master is in charge.')].flat();
+  function master() { return all[0]?.state === 'back'; }
+}
+function newKey(key, url) {
+  const lines = `MASTER_URL=${url}\nMASTER_KEY=${key}`;
+  sheet('Your new slave', () => [h('p', null, 'Install {{app}} on the other machine as usual, with its own PUBLIC_URL. Before you start it, add these two lines to its .env file:'), h('textarea.field', { readOnly: true, rows: 4, value: lines, spellcheck: false, 'aria-label': 'Lines for the .env file', onfocus: e => e.target.select() }), h('p.hint', null, 'The key is shown only this once. Whoever has it can copy everything here, so don\'t post it anywhere.'),
+    h('div.line', null, h('button.btn.zing', { onclick: async () => { try { await navigator.clipboard.writeText(lines); toast('Copied'); } catch { toast('Select the lines and copy them'); } } }, icon('link'), 'Copy'))]);
+}
+
 // ---------- Settings ----------
 async function settings(start) {
   const me = body => attempt(async () => { await api('PATCH', '/me', body); return true; });
@@ -984,7 +1038,7 @@ async function settings(start) {
     const pages = {
       you: ['You', 'user', () => [h('div.line', null, face(S.me, 64), h('button.btn', { onclick: () => pic.click() }, 'Change picture'), S.me.avatar && h('button.btn', { onclick: async () => { await me({ avatar: null }); setTimeout(d.redraw, 200); } }, 'Remove'), pic),
       !S.me.avatar && h('label', null, 'Your colour', h('input', { type: 'range', min: 0, max: 359, value: S.me.hue, oninput: e => d.querySelector('.face').style.setProperty('--hue', e.target.value), onchange: e => me({ hue: +e.target.value }) })),
-        h('h3', null, 'Password'), h('form', { style: { display: 'grid', gap: '12px' }, onsubmit: async e => { e.preventDefault(); const f = e.target; if (await me({ old: f.old.value, password: f.fresh.value })) { f.reset(); toast('Password changed. Your other devices were signed out.'); } } }, h('input', { type: 'text', autocomplete: 'username', value: S.me.name, hidden: true, readOnly: true }), h('label', null, 'Current password', h('input', { name: 'old', type: 'password', required: true, autocomplete: 'current-password' })), h('label', null, 'New password', h('input', { name: 'fresh', type: 'password', required: true, minLength: 10, autocomplete: 'new-password' })), h('button.btn', null, 'Change password')), h('h3', null, 'Leaving'), h('div.line', null, h('button.btn', { onclick: async () => { dead = true; if (call.state !== 'off') await call.leave(); await unpush(); await attempt(() => api('POST', '/logout')); location.reload(); } }, 'Sign out'))]],
+        h('h3', null, 'Password'), h('form', { style: { display: 'grid', gap: '12px' }, onsubmit: async e => { e.preventDefault(); const f = e.target; if (await me({ old: f.old.value, password: f.fresh.value })) { f.reset(); toast('Password changed. Your other devices were signed out.'); } } }, h('input', { type: 'text', autocomplete: 'username', value: S.me.name, hidden: true, readOnly: true }), h('label', null, 'Current password', h('input', { name: 'old', type: 'password', required: true, autocomplete: 'current-password' })), h('label', null, 'New password', h('input', { name: 'fresh', type: 'password', required: true, minLength: 10, autocomplete: 'new-password' })), h('button.btn', null, 'Change password')), h('h3', null, 'Leaving'), h('div.line', null, h('button.btn', { onclick: async () => { dead = true; if (call.state !== 'off') await call.leave(); await unpush(); await attempt(() => api('POST', '/logout')); servers.signedOut(); location.reload(); } }, 'Sign out'))]],
       look: ['Look', 'palette', () => [h('div.looks', null, [['auto', 'Match device', 'var(--raise)', 'var(--ink)'], ['dark', 'Dark', '#17181b', '#f1f1ee'], ['light', 'Light', '#f7efdd', '#29221a'], ['brown', 'Brown', '#2a1c15', '#f8ede2']].map(([k, t, bg, ink]) => h('button', { 'aria-pressed': String(look === k), style: { background: bg, color: ink }, onclick: () => { localStorage.setItem('look', k); window.setLook(); d.redraw(); drawDeck(); } }, t)))]],
       sound: ['Sound and video', 'mic', () => [picker('Microphone', 'audioinput', 'mic'),
       loops.test(devices.find(x => x.kind === 'audioinput' && x.deviceId === (call.prefs.mic || 'default'))?.label || '') && h('p.hint', { style: { color: 'var(--stop)' } }, 'This one may carry your computer\'s sound as well as your voice. Pick your headset by name instead.'),
@@ -996,6 +1050,7 @@ async function settings(start) {
       !touch && h('label', null, 'Push to talk', h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, async k => { if (k) { call.prefs.pttCode = k.code; await call.set('ptt', /^(Key|Digit)/.test(k.code) ? k.code.slice(-1) : k.label.split(' + ').pop()); useKeys(); } d.redraw(); }) }, call.prefs.ptt ? `Hold ${call.prefs.ptt}` : 'Off. Click to choose a key'), call.prefs.ptt && h('button.btn', { style: { 'margin-top': '6px' }, onclick: async () => { await call.set('ptt', ''); useKeys(); d.redraw(); } }, 'Turn off')), h('span.hint', null, desktop ? 'Works everywhere, even in a game.' : 'Only works while this window is in front. Browsers don\'t allow more.'))]],
       bell: ['Notifications', 'bell', () => [h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) { S.me.notify = e.target.value; d.redraw(); } } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), S.me.notify !== 'none' && noiseSetting('ding', () => d), noiseSetting('join', () => d), h('p.hint', null, 'Only for you, on this device, while {{app}} is open. Long sounds stop after five seconds.'), desktop ? null : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.')]],
       app: [desktop ? 'Windows app' : 'App', 'download', () => [!installed() && [h('button.btn', { onclick: () => install() }, icon('download'), 'Install {{app}}')], windowsApp(), ...desktopSettings(() => d), h('p.hint', null, `{{app}} ${S.version}`)]],
+      ...((S.me.role === 'owner' || servers.list.length > 1) && { servers: ['Servers', 'server', () => serversPage()] }),
       ...(isAdmin() && { place: ['This place', 'house', () => [h('h3', null, 'Name'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), h('h3', null, 'GIFs and stickers'), h('p.hint', null, 'These come from KLIPY. To get a free key: sign up at ', h('a', { href: 'https://partner.klipy.com', target: '_blank', rel: 'noopener noreferrer' }, 'partner.klipy.com'), ', add a platform under API Keys, and paste its key here. A new key allows 100 requests an hour. Ask for Production there to lift that.'),
         h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const key = e.target.key.value.trim(); attempt(async () => { await api('PATCH', '/place', { gifKey: key }); toast(key ? 'Saved. Try the GIF button.' : 'GIFs are off'); }); } }, h('input', { name: 'key', value: S.gifKey, maxLength: 200, placeholder: 'KLIPY key', autocomplete: 'off', spellcheck: false, 'aria-label': 'KLIPY key', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Save')), h('h3', null, 'Online sounds'), h('p.hint', null, 'These come from Freesound. To get a free key: make an account, fill in the form at ', h('a', { href: 'https://freesound.org/apiv2/apply', target: '_blank', rel: 'noopener noreferrer' }, 'freesound.org/apiv2/apply'), ', and paste the long code from the "Client secret/Api key" column here. It is for non-commercial use, and allows 2,000 searches a day. The key stays on the server.'),
         h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const f = e.target, key = f.sounds.value.trim(); attempt(async () => { await api('PATCH', '/place', { soundKey: key }); f.sounds.value = ''; f.sounds.placeholder = key ? 'A key is set. Paste another to replace it.' : 'Freesound key'; toast(key ? 'It works. Try Find sounds online.' : 'Online sounds are off'); }); } }, h('input', { name: 'sounds', maxLength: 200, placeholder: S.webSounds ? 'A key is set. Paste another to replace it.' : 'Freesound key', autocomplete: 'off', spellcheck: false, 'aria-label': 'Freesound key', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Save')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]]] }),

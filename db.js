@@ -45,6 +45,8 @@ export function openDb(path) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE, slot INTEGER NOT NULL,
       name TEXT NOT NULL, file TEXT NOT NULL REFERENCES files, user INTEGER NOT NULL REFERENCES users, bars INTEGER NOT NULL, bpm INTEGER NOT NULL,
       volume REAL NOT NULL DEFAULT 0.8, live INTEGER NOT NULL DEFAULT 0, at REAL NOT NULL DEFAULT 0, UNIQUE (channel, slot));
+    CREATE TABLE IF NOT EXISTS slaves (   -- servers that keep a copy and can take over, in order
+      id INTEGER PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, url TEXT, pos INTEGER NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS push (
       endpoint TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, keys TEXT NOT NULL);
   `);
@@ -53,9 +55,11 @@ export function openDb(path) {
   const cache = new Map();
   const q = sql => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);
   return {
+    raw: db, guard: null, wrote: null, moved: null,
+    nextId: t => q(`SELECT COALESCE(MAX(id), 0) + 1 n FROM ${t}`).get().n,
     get: (sql, ...a) => q(sql).get(...a),
     all: (sql, ...a) => q(sql).all(...a),
-    run: (sql, ...a) => q(sql).run(...a),
+    run(sql, ...a) { this.guard?.(); const out = q(sql).run(...a); this.wrote?.(); return out; },   // a server that isn't in charge may not write
     setting(key, make) {
       const row = this.get('SELECT value FROM settings WHERE key = ?', key);
       if (row || !make) return row?.value;
@@ -64,6 +68,7 @@ export function openDb(path) {
       return value;
     },
     tx(work) {
+      this.guard?.();
       db.exec('BEGIN IMMEDIATE');
       try { const out = work(); db.exec('COMMIT'); return out; } catch (e) { db.exec('ROLLBACK'); throw e; }
     },

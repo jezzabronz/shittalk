@@ -103,7 +103,7 @@ export function makeCall({ api, changed, toast, live }) {
   call.join = async id => {
     if (call.state !== 'off') { if (call.channel === id) return; await call.leave(); }
     if (!navigator.mediaDevices) { toast('Calls need a secure address, one starting with https'); return; }
-    const turn = ++wanted;
+    const turn = ++wanted; call.wanted = id;
     Object.assign(call, { channel: id, state: 'joining', holding: false, camera: false, screen: false }); changed();
     const room = new LK.Room({
       adaptiveStream: true, dynacast: true, disconnectOnPageLeave: true,
@@ -142,7 +142,7 @@ export function makeCall({ api, changed, toast, live }) {
     }
   };
   call.leave = async () => {
-    wanted++; const room = call.room; call.leaving = true; call.blip(600, 400);
+    wanted++; call.wanted = 0; const room = call.room; call.leaving = true; call.blip(600, 400);
     Object.assign(call, { room: null, channel: 0, state: 'off', holding: false, camera: false, screen: false });
     lock(false); call.report(); changed(); ears.replaceChildren();
     try { await room?.disconnect(); } finally { call.leaving = false; }

@@ -8,7 +8,8 @@ import { Transform } from 'node:stream';
 import { WebSocketServer } from 'ws';
 import * as webpush from 'web-push';
 import { openDb } from './db.js';
-import { token, hash, hashPassword, checkPassword, limiter, livekitToken } from './auth.js';
+import { token, hash, sign, same, hashPassword, checkPassword, limiter, livekitToken } from './auth.js';
+import { makeCluster } from './cluster.js';
 
 export const APP = 'Sh!ttalk';
 const VERSION = process.env.APP_VERSION || 'dev';
@@ -21,6 +22,8 @@ const MAX_FILE = +(process.env.MAX_UPLOAD_MB || 500) * 1024 * 1024;
 const MAX_SOUND = Math.min(MAX_FILE, 30 * 1024 * 1024), MAX_FACE = 2 * 1024 * 1024;
 const ADDRESS = (process.env.SERVER_ADDRESS || '').trim();
 const TRIAL = +(process.env.TRIAL_HTTPS_PORT || 0);
+const HERE_URL = (process.env.PUBLIC_URL || '').trim().replace(/\/+$/, ''), MASTER_URL = (process.env.MASTER_URL || '').trim().replace(/\/+$/, ''), MASTER_KEY = (process.env.MASTER_KEY || '').trim();
+const [command, name] = process.argv.slice(2);
 
 // ---------- Start-up ----------
 fs.mkdirSync(path.join(DATA, 'files'), { recursive: true });
@@ -35,8 +38,9 @@ process.umask(0o077);
 export const db = openDb(path.join(DATA, 'shittalk.db'));
 const lkKey = db.setting('livekit_key', () => 'lk' + token(9).replace(/[-_]/g, 'x'));
 const lkSecret = db.setting('livekit_secret', () => token(36));
-const vapid = JSON.parse(db.setting('vapid', () => JSON.stringify(webpush.generateVAPIDKeys())));
-webpush.setVapidDetails(process.env.PUBLIC_URL?.startsWith('https://') ? process.env.PUBLIC_URL : 'mailto:admin@example.com', vapid.publicKey, vapid.privateKey);
+let vapid = JSON.parse(db.setting('vapid', () => JSON.stringify(webpush.generateVAPIDKeys())));
+const setVapid = () => webpush.setVapidDetails(process.env.PUBLIC_URL?.startsWith('https://') ? process.env.PUBLIC_URL : 'mailto:admin@example.com', vapid.publicKey, vapid.privateKey); setVapid();
+let passSecret = db.setting('pass_secret', () => token(36));   // for keeping people signed in when they move to another server
 // The media server reads this file when it starts, so nobody has to copy keys around.
 fs.writeFileSync(path.join(DATA, 'livekit', 'livekit.yaml'), JSON.stringify({
   port: +(MEDIA.port || 7880), log_level: 'warn', keys: { [lkKey]: lkSecret },
@@ -178,17 +182,22 @@ function notify(c, from, text, filesCount, gif) {
 const routes = [];
 const on = (method, pattern, run, open = false) => routes.push({ method, open, run, re: new RegExp('^' + pattern.replace(/:\w+/g, '([\\w-]+)') + '$') });
 
+const cookie = (req, k, v) => `${k}=${v}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${60 * 24 * 3600}${isSecure(req) ? '; Secure' : ''}`;
+// A pass stands for a session you already have. It gets you in on another of our servers, and ends when the session does.
+const passFor = h => h + '-' + sign(passSecret, 'pass ' + h), passed = p => { const m = /^([0-9a-f]{64})-([\w-]{43})$/.exec(p || ''); return m && same(m[2], sign(passSecret, 'pass ' + m[1])) ? m[1] : null; };
 function startSession(req, user) {
   const t = token();
   db.run('INSERT INTO sessions VALUES (?, ?, ?)', hash(t), user, Date.now());
-  return { 'set-cookie': `st=${t}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${60 * 24 * 3600}${isSecure(req) ? '; Secure' : ''}` };
+  return { 'set-cookie': [cookie(req, 'st', t), 'sh=; Path=/; Max-Age=0'] };
 }
 function sessionOf(req) {
   const t = /(?:^|; )st=([\w-]{20,})/.exec(req.headers.cookie || '')?.[1];
-  if (!t) return null;
-  const h = hash(t);
+  return t && bySession(hash(t)) || bySession(passed(/(?:^|; )sh=([\w-]+)/.exec(req.headers.cookie || '')?.[1]));
+}
+function bySession(h) {
+  if (!h) return null;
   const u = db.get('SELECT u.*, s.hash, s.seen FROM sessions s JOIN users u ON u.id = s.user WHERE s.hash = ? AND u.banned = 0 AND s.seen > ?', h, Date.now() - 60 * DAY);
-  if (u && u.seen < Date.now() - DAY / 4) db.run('UPDATE sessions SET seen = ? WHERE hash = ?', Date.now(), h);
+  if (u && u.seen < Date.now() - DAY / 4 && cluster.leading) db.run('UPDATE sessions SET seen = ? WHERE hash = ?', Date.now(), h);
   return u;
 }
 
@@ -233,12 +242,12 @@ on('POST', '/api/join', async ({ req, body }) => {
     const name = cleanName(body.name);
     if (name.toLowerCase() === 'everyone' || db.get('SELECT 1 FROM users WHERE name = ?', name)) no(409, 'That name is taken');
     if (i.setup && db.get('SELECT 1 FROM users')) no(409, 'This has already been set up');
-    const id = Number(db.run('INSERT INTO users (name, pass, role, hue, created) VALUES (?, ?, ?, ?, ?)', name, pass, i.setup ? 'owner' : 'member', freshHue(), Date.now()).lastInsertRowid);
+    const id = Number(db.run('INSERT INTO users (id, name, pass, role, hue, created) VALUES (?, ?, ?, ?, ?, ?)', db.nextId('users'), name, pass, i.setup ? 'owner' : 'member', freshHue(), Date.now()).lastInsertRowid);
     if (i.setup) for (const [name, e] of [['Fart', '💨'], ['Squeaky toy', '🐤'], ['Airhorn', '📯'], ['Sad trombone', '🎺'], ['Ba dum tss', '🥁']]) {
       const f = token(18), from = path.join(HERE, 'sounds', name + '.wav');
       fs.copyFileSync(from, filePath(f));
       db.run('INSERT INTO files (id, user, name, type, size, at, used) VALUES (?, ?, ?, ?, ?, ?, ?)', f, id, name + '.wav', 'audio/wav', fs.statSync(from).size, Date.now(), 'sound');
-      db.run('INSERT INTO sounds (name, emoji, file, user) VALUES (?, ?, ?, ?)', name, e, f, id);
+      db.run('INSERT INTO sounds (id, name, emoji, file, user) VALUES (?, ?, ?, ?, ?)', db.nextId('sounds'), name, e, f, id);
     }
     // Start with a clean slate instead of everything ever said being unread.
     db.run(`INSERT INTO reads SELECT ?, channel, MAX(id) FROM messages GROUP BY channel`, id);
@@ -252,8 +261,13 @@ on('GET', '/api/hello', () => ({ ok: true }));
 on('POST', '/api/logout', ({ me }) => {
   db.run('DELETE FROM sessions WHERE hash = ?', me.hash);
   for (const c of [...conns]) if (c.session === me.hash) c.ws.close(4001);
-  return { head: { 'set-cookie': 'st=; Path=/; Max-Age=0' }, ok: true };
+  return { head: { 'set-cookie': ['st=; Path=/; Max-Age=0', 'sh=; Path=/; Max-Age=0'] }, ok: true };
 });
+on('POST', '/api/handoff', ({ req, me, body }) => {
+  if (me) return { ok: true, already: true }; if (joins.blocked(address(req))) no(429, 'Too many tries. Wait 10 minutes.');
+  if (!bySession(passed(String(body.pass || '')))) { joins.hit(address(req)); no(401, 'Sign in again'); }
+  return { head: { 'set-cookie': [cookie(req, 'sh', body.pass), 'st=; Path=/; Max-Age=0'] }, ok: true };
+}, true);
 
 const place = () => db.setting('place') || APP;
 on('PATCH', '/api/me', async ({ me, body }) => {
@@ -314,6 +328,20 @@ on('POST', '/api/users/:id/:what', ({ me, args: [id, what], body }) => {
 });
 const refresh = id => { const u = db.get('SELECT * FROM users WHERE id = ?', id); for (const c of conns) if (c.user.id === id) c.user = u; };
 
+// Servers: the master and its slaves
+const owner = u => u.role === 'owner' || no(403, 'Only the owner can do that'), onMaster = () => cluster.MASTER || no(400, 'This only works while the master is in charge');
+on('POST', '/api/servers', ({ me, body }) => {
+  owner(me); onMaster(); if (!web(HERE_URL)) no(400, 'Set PUBLIC_URL in this server\'s .env first, so slaves can find it');
+  if (db.get('SELECT COUNT(*) n FROM slaves').n >= 10) no(400, 'That is enough slaves'); const name = str(body.name, 30, 'The name');
+  if (db.get('SELECT 1 FROM slaves WHERE name = ? COLLATE NOCASE', name)) no(409, 'There is already a slave with that name');
+  return { key: cluster.manage.add(name), url: HERE_URL };
+});
+on('POST', '/api/servers/return', ({ me }) => { owner(me); return cluster.manage.takeBack() ? { ok: true } : no(400, 'The master can\'t be reached yet'); });
+on('POST', '/api/servers/:id/handover', ({ me, args }) => { owner(me); onMaster(); return cluster.manage.handOver(int(args[0])) ? { ok: true } : no(400, 'That slave isn\'t ready yet'); });
+on('PATCH', '/api/servers/:id', ({ me, args, body }) => { owner(me); onMaster(); cluster.manage.move(int(args[0]), body.by < 0 ? -1 : 1); return { ok: true }; });
+on('DELETE', '/api/servers/:id', ({ me, args }) => { owner(me); onMaster(); cluster.manage.remove(int(args[0])); return { ok: true }; });
+const web = u => { try { return new URL(u).protocol === 'https:' || PLAIN; } catch { return false; } }, PLAIN = process.env.SERVERS_OVER_HTTP === '1';
+
 // Channels
 const channelName = v => str(v, 32, 'The channel name').replace(/\s+/g, ' ');
 on('POST', '/api/channels', ({ me, body }) => {
@@ -321,7 +349,7 @@ on('POST', '/api/channels', ({ me, body }) => {
   const kind = body.kind === 'voice' ? 'voice' : 'text';
   const name = channelName(body.name);
   if (db.get("SELECT COUNT(*) n FROM channels WHERE kind != 'dm'").n >= 100) no(400, 'That is enough channels');
-  const id = Number(db.run("INSERT INTO channels (name, kind, pos) SELECT ?, ?, COALESCE(MAX(pos), 0) + 1 FROM channels WHERE kind != 'dm'", name, kind).lastInsertRowid);
+  const id = Number(db.run("INSERT INTO channels (id, name, kind, pos) SELECT ?, ?, ?, COALESCE(MAX(pos), 0) + 1 FROM channels WHERE kind != 'dm'", db.nextId('channels'), name, kind).lastInsertRowid);
   tellChannels();
   return { id };
 });
@@ -350,7 +378,7 @@ on('POST', '/api/dm', ({ me, body }) => {
   const them = member(body.user);
   if (them.id === me.id) no(400, 'That\'s you');
   const [a, b] = [me.id, them.id].sort((x, y) => x - y);
-  db.run("INSERT INTO channels (name, kind, a, b) VALUES ('', 'dm', ?, ?) ON CONFLICT DO NOTHING", a, b);
+  db.run("INSERT INTO channels (id, name, kind, a, b) VALUES (?, '', 'dm', ?, ?) ON CONFLICT DO NOTHING", db.nextId('channels'), a, b);
   const c = db.get('SELECT * FROM channels WHERE a = ? AND b = ?', a, b);
   for (const x of conns) if (mayEnter(x.user, c)) send(x, { t: 'channels', channels: channelsFor(x.user) });
   return { id: c.id };
@@ -491,6 +519,7 @@ function sweepParts() {
 function download(req, res, me, id) {
   const f = db.get('SELECT f.*, COALESCE(m.channel, p.channel, k.channel) channel FROM files f LEFT JOIN messages m ON m.id = f.message LEFT JOIN pads p ON p.file = f.id LEFT JOIN tracks k ON k.file = f.id WHERE f.id = ?', id);
   if (!f || (f.channel ? !mayEnter(me, channel(f.channel)) : !f.used && f.user !== me.id)) no(404, 'That file is gone');
+  if (!cluster.exists(f)) no(404, 'That file hasn\'t been copied to this server yet');
   const head = {
     'content-type': f.type, 'cache-control': 'private, max-age=31536000, immutable', 'accept-ranges': 'bytes', 'content-security-policy': "default-src 'none'; sandbox",
     'content-disposition': (SHOWN.has(f.type) ? 'inline' : 'attachment') + `; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16))}`,
@@ -512,7 +541,7 @@ on('POST', '/api/sounds', ({ me, body }) => {
   if (db.get('SELECT COUNT(*) n FROM sounds').n >= 200) no(400, 'The soundboard is full');
   const name = str(body.name, 24, 'The name'), e = emoji(body.emoji || '🔊');
   const f = own(me, body.file, 'sound', /^(audio|video)\//, MAX_SOUND);
-  db.run('INSERT INTO sounds (name, emoji, file, user) VALUES (?, ?, ?, ?)', name, e, f.id, me.id);
+  db.run('INSERT INTO sounds (id, name, emoji, file, user) VALUES (?, ?, ?, ?, ?)', db.nextId('sounds'), name, e, f.id, me.id);
   tell({ t: 'sounds', sounds: sounds() });
   return { ok: true };
 });
@@ -536,7 +565,7 @@ on('GET', '/api/web-sounds', async ({ me, query }) => {
 on('POST', '/api/web-sounds', ({ me, body }) => {
   if (db.get('SELECT COUNT(*) n FROM links').n >= 300) no(400, 'The soundboard is full');
   const url = webSound(body.url), name = str(body.name, 24, 'The name'), e = emoji(body.emoji || '🌐'); if (db.get('SELECT 1 FROM links WHERE url = ?', url)) no(409, 'That one is already on the soundboard');
-  db.run('INSERT INTO links (name, emoji, url, credit, user) VALUES (?, ?, ?, ?, ?)', name, e, url, String(body.credit || '').slice(0, 120), me.id); tell({ t: 'sounds', sounds: sounds() });
+  db.run('INSERT INTO links (id, name, emoji, url, credit, user) VALUES (?, ?, ?, ?, ?, ?)', db.nextId('links'), name, e, url, String(body.credit || '').slice(0, 120), me.id); tell({ t: 'sounds', sounds: sounds() });
   return { ok: true };
 });
 on('DELETE', '/api/sounds/:id', ({ me, args }) => {
@@ -614,6 +643,7 @@ function workDeck(c, m) {
 function clearPads(c) { const files = db.all('SELECT file FROM pads WHERE channel = ?', c); db.run('DELETE FROM pads WHERE channel = ?', c); files.forEach(f => forget(f.file)); }
 /** Pads stop a minute after the last person leaves, and are gone after an hour. */
 function sweepLoops() {
+  if (!cluster.leading) return;
   const now = beatClock();
   for (const l of db.all('SELECT * FROM loops')) {
     if ([...conns].some(inCall(l.channel))) { if (l.empty) db.run('UPDATE loops SET empty = NULL WHERE channel = ?', l.channel); continue; }
@@ -647,7 +677,7 @@ on('POST', '/api/pads/:id/keep', ({ me, args, body }) => {
   const f = db.get('SELECT * FROM files WHERE id = ?', p.file), id = token(18);
   fs.copyFileSync(filePath(f.id), filePath(id));
   db.run('INSERT INTO files (id, user, name, type, size, at, used) VALUES (?, ?, ?, ?, ?, ?, ?)', id, me.id, f.name, f.type, f.size, Date.now(), 'sound');
-  db.run('INSERT INTO sounds (name, emoji, file, user) VALUES (?, ?, ?, ?)', name, e, id, me.id);
+  db.run('INSERT INTO sounds (id, name, emoji, file, user) VALUES (?, ?, ?, ?, ?)', db.nextId('sounds'), name, e, id, me.id);
   tell({ t: 'sounds', sounds: sounds() });
   return { ok: true };
 });
@@ -690,7 +720,7 @@ on('DELETE', '/api/push', ({ me, body }) => { db.run('DELETE FROM push WHERE end
 // ---------- Web server ----------
 const SAFE = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cross-origin-resource-policy': 'same-origin' };
 const GIF_HOSTS = ['static.klipy.com', 'static1.klipy.com', 'static2.klipy.com'];
-const CSP = `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: ${GIF_HOSTS.map(h => 'https://' + h).join(' ')}; media-src 'self' blob: https://cdn.freesound.org; font-src 'self'; connect-src 'self' https://api.klipy.com https://cdn.freesound.org; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const csp = () => `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: ${GIF_HOSTS.map(h => 'https://' + h).join(' ')}; media-src 'self' blob: https://cdn.freesound.org; font-src 'self'; connect-src 'self' https://api.klipy.com https://cdn.freesound.org${cluster.urls().map(u => ' ' + new URL(u).origin).join('')}; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json', mp3: 'audio/mpeg', wasm: 'application/wasm', json: 'application/json' };
 const PUBLIC = path.join(HERE, 'public');
 const statics = new Map(fs.readdirSync(PUBLIC).filter(n => TYPES[n.split('.').pop()]).map(n => ['/' + n, n]));
@@ -709,7 +739,9 @@ const sameSite = req => { const o = req.headers.origin; if (!o) return true; try
 async function handle(req, res) {
   const url = new URL(req.url, 'http://x');
   try {
-    if (url.pathname === '/health') return reply(res, 200, { ok: true });
+    if (url.pathname === '/health') return reply(res, 200, cluster.health(), { 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin' });
+    if (url.pathname.startsWith('/cluster')) return handFile(req, res, /^\/cluster\/files\/([\w-]{10,60})$/.exec(url.pathname)?.[1]);
+    if (/^\/(rtc|api|files)(\/|$)/.test(url.pathname) && !cluster.leading) throw db.moved();
     if (/^\/rtc(\/|$)/.test(url.pathname)) { if (!sessionOf(req)) no(401, 'Sign in first'); return passOn(req, res); }
     if (req.method === 'GET' || req.method === 'HEAD') {
       const file = statics.get(url.pathname);
@@ -717,7 +749,7 @@ async function handle(req, res) {
         const kind = file.split('.').pop();
         let body = fs.readFileSync(path.join(PUBLIC, file));
         if (/^(html|js|css|webmanifest)$/.test(kind) && !file.startsWith('livekit')) body = body.toString().replaceAll('{{v}}', encodeURIComponent(VERSION)).replaceAll('{{app}}', APP);
-        return res.writeHead(200, { ...SAFE, 'content-type': TYPES[kind], 'content-security-policy': CSP, 'permissions-policy': 'camera=(self), microphone=(self), display-capture=(self), geolocation=()', 'cache-control': url.searchParams.has('v') && VERSION !== 'dev' ? 'public, max-age=31536000, immutable' : 'no-cache' }).end(req.method === 'HEAD' ? undefined : body);
+        return res.writeHead(200, { ...SAFE, 'content-type': TYPES[kind], 'content-security-policy': csp(), 'permissions-policy': 'camera=(self), microphone=(self), display-capture=(self), geolocation=()', 'cache-control': url.searchParams.has('v') && VERSION !== 'dev' ? 'public, max-age=31536000, immutable' : 'no-cache' }).end(req.method === 'HEAD' ? undefined : body);
       }
     }
     const me = sessionOf(req);
@@ -729,15 +761,24 @@ async function handle(req, res) {
       const m = r.method === req.method && r.re.exec(url.pathname);
       if (!m) continue;
       if (!r.open && !me) no(401, 'Sign in first');
-      const { head, ...out } = await r.run({ req, me, args: m.slice(1), query: url.searchParams, body: req.method === 'GET' ? {} : await readBody(req) });
+      const body = req.method === 'GET' ? {} : await readBody(req); if (!cluster.leading) throw db.moved();   // it may have changed while the rest came in
+      const { head, ...out } = await r.run({ req, me, args: m.slice(1), query: url.searchParams, body });
       return reply(res, 200, out, head);
     }
     no(404, 'Not found');
   } catch (e) {
     if (!(e instanceof Oops) && e.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error(req.method, url.pathname, e);
-    if (!res.headersSent) reply(res, e instanceof Oops ? e.code : 500, { error: e instanceof Oops ? e.message : 'Something went wrong on the server' }, req.complete ? {} : { connection: 'close' });
+    if (!res.headersSent) reply(res, e instanceof Oops ? e.code : 500, { error: e instanceof Oops ? e.message : 'Something went wrong on the server', ...(e.leader !== undefined && { leader: e.leader }) }, req.complete ? {} : { connection: 'close' });
     else res.destroy();
   }
+}
+
+/** Another of our servers fetching the contents of a file. */
+function handFile(req, res, id) {
+  if (!cluster.mayFetch(req)) no(401, 'Not allowed'); const f = id && req.method === 'GET' && db.get('SELECT * FROM files WHERE id = ?', id); if (!f || !cluster.exists(f)) no(404, 'Not here');
+  const start = Math.min(+/^bytes=(\d+)-$/.exec(req.headers.range || '')?.[1] || 0, f.size - 1);
+  res.writeHead(start ? 206 : 200, { ...SAFE, 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'content-length': f.size - start, ...(start && { 'content-range': `bytes ${start}-${f.size - 1}/${f.size}` }) });
+  pipeline(fs.createReadStream(filePath(id), { start }), res).catch(() => {});
 }
 
 // ---------- Passing calls on to LiveKit, so everything uses one address ----------
@@ -766,7 +807,10 @@ function passUpgrade(req, socket, head) {
 const wss = new WebSocketServer({ noServer: true, maxPayload: 16_384 });
 function upgrade(req, socket, head) {
   socket.on('error', () => socket.destroy());
-  const me = sessionOf(req), where = new URL(req.url, 'http://x').pathname;
+  const where = new URL(req.url, 'http://x').pathname;
+  if (where === '/cluster') return cluster.upgrade(req, socket, head) || socket.end('HTTP/1.1 401 Unauthorized\r\nx-shittalk: key\r\nconnection: close\r\n\r\n');
+  if (!cluster.leading) return socket.end('HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n');
+  const me = sessionOf(req);
   if (!me || !sameSite(req)) return socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n');
   if (/^\/rtc(\/|$)/.test(where)) return passUpgrade(req, socket, head);
   if (where !== '/live') return socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n');
@@ -777,10 +821,7 @@ function connected(ws, me) {
   const c = { ws, user: me, session: me.hash, voice: null, visible: false, alive: true };
   const first = !online().includes(me.id);
   conns.add(c);
-  send(c, {
-    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), online: online(), channels: channelsFor(me), unread: unread(me),
-    sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), gifKey: db.setting('gif_key') || '', webSounds: !!db.setting('sound_key'), pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
-  });
+  send(c, readyFor(c));
   if (first) tell({ t: 'online', online: online() });
   ws.on('pong', () => { c.alive = true; });
   ws.on('error', () => {});
@@ -792,7 +833,18 @@ function connected(ws, me) {
   });
 }
 
+/** Everything somebody needs to begin with. */
+function readyFor(c) {
+  const me = bySession(c.session) || c.user;
+  return {
+    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), online: online(), channels: channelsFor(me), unread: unread(me),
+    sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), gifKey: db.setting('gif_key') || '', webSounds: !!db.setting('sound_key'), pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
+    pass: passFor(c.session), servers: cluster.view(),
+  };
+}
+
 function heard(c, m) {
+  if (!cluster.leading) return;
   if (m.t === 'visible') c.visible = !!m.on;
   else if (m.t === 'clock') send(c, { t: 'clock', sent: +m.sent, now: beatClock() });
   else if (m.t === 'read') markRead(c.user.id, enter(c.user, m.channel).id, int(m.last));
@@ -848,8 +900,10 @@ function heard(c, m) {
   }
 }
 
+setInterval(() => tell({ t: 'beat' }), 5000).unref();   // so that apps notice when this server is gone
 setInterval(() => { for (const c of conns) { if (!c.alive) c.ws.terminate(); else { c.alive = false; c.ws.ping(); } } }, 25_000).unref();
 function tidy() {
+  if (!cluster.leading) return;
   sweepParts();
   for (const f of db.all('SELECT id FROM files WHERE message IS NULL AND (used IS NULL OR used = ?) AND at < ?', 'message', Date.now() - DAY)) forget(f.id);
   db.run('DELETE FROM sessions WHERE seen < ?', Date.now() - 60 * DAY);
@@ -864,21 +918,35 @@ function homeCertificate() {
   return { key: fs.readFileSync(key), cert: fs.readFileSync(crt) };
 }
 
-const [command, name] = process.argv.slice(2);
 if (command === 'reset') {
+  if (MASTER_URL) { console.log('This is a slave. Run this on the master.'); process.exit(1); }
   const u = db.get('SELECT * FROM users WHERE name = ?', name || '');
   console.log(u ? `Open this to choose a new password for ${u.name} (works once, for a day):\n${link('', newInvite(null, 1, 1, { reset: u.id }))}` : 'No such person. Use: reset <name>');
   process.exit(u ? 0 : 1);
 }
-tidy();
+
+// ---------- The master and its slaves ----------
+db.moved = () => Object.assign(new Oops(503, 'Another server is in charge right now'), { leader: cluster.leader });
+if (MASTER_URL && (!web(MASTER_URL) || !web(HERE_URL) || !MASTER_KEY)) { console.error('A slave needs MASTER_URL and PUBLIC_URL, both starting with https, and MASTER_KEY in its .env.'); process.exit(1); }
+let refreshing; const secs = (k, usual) => +(process.env[k] || usual) * 1000;
+const cluster = makeCluster({
+  db, filePath, here: HERE_URL, masterUrl: MASTER_URL, key: MASTER_KEY, plain: PLAIN, beat: secs('BEAT_SECONDS', 2), takeover: secs('TAKEOVER_SECONDS', 20), back: secs('RETURN_SECONDS', 120),
+  busy: () => [...conns].some(c => c.voice),
+  led(moved) { vapid = JSON.parse(db.setting('vapid')); setVapid(); passSecret = db.setting('pass_secret'); mixing.clear(); found.clear(); if (moved) for (const l of db.all('SELECT channel FROM loops')) { const m = mixOf(l.channel); if (m.a.playing || m.b.playing) { m.a.playing = m.b.playing = false; tellMix(l.channel); } } if (moved) db.run('UPDATE pads SET live = 0'); tidy(); welcome(); },
+  left(url) { for (const c of [...conns]) { send(c, { t: 'move', url }); c.ws.close(4010); } conns.clear(); },
+  merged() { clearTimeout(refreshing); refreshing = setTimeout(() => { mixing.clear(); for (const c of [...conns]) { const u = bySession(c.session); if (!u) { c.ws.close(4001); continue; } c.user = u; send(c, readyFor(c)); } }, 300); },
+  drawn(view) { tell({ t: 'servers', servers: view }); },
+});
+function welcome() {   // a new server, with nobody on it yet
+  if (MASTER_URL || db.get('SELECT 1 FROM users')) return;
+  const home = TRIAL ? `https://${ADDRESS || 'localhost'}:${TRIAL}` : ADDRESS ? `http://${ADDRESS}:${PORT}` : '';
+  db.run('DELETE FROM invites WHERE setup = 1');
+  console.log(`\nOpen this to set it up. It works once, and makes you the owner:\n\n  ${link(home, newInvite(null, 1, 7, { setup: true }))}\n`);
+}
 const plain = http.createServer(handle).on('upgrade', upgrade).listen(PORT, () => {
   console.log(`${APP} ${VERSION} on port ${PORT}`);
-  const home = TRIAL ? `https://${ADDRESS || 'localhost'}:${TRIAL}` : ADDRESS ? `http://${ADDRESS}:${PORT}` : '';
-  if (!db.get('SELECT 1 FROM users')) {
-    db.run('DELETE FROM invites WHERE setup = 1');
-    console.log(`\nOpen this to set it up. It works once, and makes you the owner:\n\n  ${link(home, newInvite(null, 1, 7, { setup: true }))}\n`);
-  }
+  cluster.start();
 });
 plain.requestTimeout = 30 * 60_000;
 if (TRIAL) https.createServer(homeCertificate(), handle).on('upgrade', upgrade).listen(TRIAL, () => console.log(`Home trial on port ${TRIAL} (https)`));
-for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { for (const c of conns) c.ws.close(1001); db.close(); process.exit(0); });
+for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { cluster.stop(); for (const c of conns) c.ws.close(1001); db.close(); process.exit(0); });

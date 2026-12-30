@@ -46,7 +46,7 @@ label.tick { display: flex; align-items: center; gap: 10px; font-weight: 500 }
 #gate h1 { font-size: 30px; line-height: 1.12; letter-spacing: -.03em; font-weight: 750; text-wrap: balance }
 
 /* The frame */
-#app { height: 100dvh; display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: var(--gap); padding: var(--gap); background: radial-gradient(50rem 30rem at 0 0, color-mix(in srgb, var(--zing) 6%, transparent), transparent 70%) }
+#app { height: calc(100dvh - var(--bar, 0px)); display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: var(--gap); padding: var(--gap); background: radial-gradient(50rem 30rem at 0 0, color-mix(in srgb, var(--zing) 6%, transparent), transparent 70%) }
 #side, #main, #people { border-radius: var(--round); box-shadow: var(--edge), var(--lift); overflow: hidden }
 #app.with-people { grid-template-columns: 264px minmax(0, 1fr) 228px }
 #side { background: var(--side); display: flex; flex-direction: column; min-height: 0 }
@@ -267,3 +267,31 @@ i.rec { display: inline-block; flex: none; width: 10px; height: 10px; border-rad
 /* MIDI channels */
 .channels { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px } .channel { display: flex; align-items: center; gap: 8px; min-width: 0 } .channel b { width: 20px; text-align: right; font-variant-numeric: tabular-nums } .channel select { flex: 1; min-width: 0 } .channel input[type=range] { width: 64px; flex: none } .channel input:disabled { opacity: .25 } .channel .lit { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--raise) } .channel .lit.on { background: var(--zing) } dialog.midis { width: min(680px, 94vw); max-width: none }
 @media (max-width: 760px) { .channels { grid-template-columns: 1fr } }
+
+/* The master and its slaves */
+body.barred { --bar: 46px }
+#banner { display: flex; align-items: center; justify-content: center; gap: 10px; height: 46px; padding: 0 14px; background: #f2b84a; color: #241a04; font-size: 14px; line-height: 1.2 }
+#banner.lost { background: var(--stop); color: #fff }
+#banner span { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+#banner button { flex: none; height: 32px; padding: 0 12px; border: 0; border-radius: 10px; background: #0000001f; font-weight: 650 }
+#banner button:hover { background: #00000033 }
+#servers { flex: none; max-height: 30%; overflow-y: auto; margin: 0 8px 8px; padding-top: 8px; border-top: 1px solid var(--line) }
+#servers h2 { padding: 0 8px 4px; font-size: 13px; font-weight: 600; color: var(--dim) }
+.server { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 30px; padding: 0 8px; border: 0; border-radius: 10px; background: none; color: var(--dim); font-size: 14px; text-align: left }
+.server:hover { background: var(--raise) }
+.server.mine { color: var(--ink); font-weight: 600 }
+.server span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.server small { flex: none; font-size: 12.5px; font-weight: 500; color: var(--dim) }
+i.dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--dim) }
+i.dot.leading, i.dot.ready, i.dot.back { background: var(--good) }
+i.dot.copying, i.dot.waiting, i.dot.old { background: #f2b84a }
+i.dot.off { background: none; box-shadow: inset 0 0 0 2px var(--stop) }
+.fleet { display: grid; gap: 8px }
+.fleet .box { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 8px 8px 14px; border-radius: 14px; background: var(--raise); box-shadow: var(--edge) }
+.fleet .box > div { flex: 1; min-width: 0 }
+.fleet small { display: block; color: var(--dim); font-size: 13px; overflow-wrap: anywhere }
+.fleet .acts { display: flex }
+.fleet .ghost:hover { background: var(--bg) }
+.fleet .tag { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 8px; background: var(--bg); font-size: 12px; font-weight: 600 }
+.fleet .tag.zing { background: var(--zing); color: var(--onzing) }
+@media (max-width: 760px) { .fleet .box { flex-wrap: wrap } .fleet .acts { width: 100%; justify-content: flex-end } }
