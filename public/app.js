@@ -3,6 +3,7 @@ import { makeLoops, barOf } from '/loops.js?v={{v}}';
 import { makeMix } from '/mix.js?v={{v}}';
 import { makeServers } from '/servers.js?v={{v}}';
 import { makePhone } from '/phone.js?v={{v}}';
+import { makeMore } from '/more.js?v={{v}}';
 import { makeClips } from '/clips.js?v={{v}}';
 import { makeSynth, SOUNDS as VOICES, SCALES, KIT, silent, lasts } from '/synth.js?v={{v}}';
 
@@ -79,7 +80,7 @@ function gate() {
 }
 
 // ---------- What we know ----------
-const S = { users: new Map(), online: new Set(), idle: new Set(), phones: new Set(), devices: {}, channels: [], unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
+const S = { users: new Map(), online: new Set(), idle: new Set(), phones: new Set(), devices: {}, channels: [], emojis: [], reports: 0, unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 const desktop = window.desktop;   // only there in the Windows app
@@ -102,17 +103,22 @@ const tellPhone = () => { if (!phone) return; const on = call.state === 'on' || 
 const user = id => S.users.get(id) || { id, name: 'Someone', hue: 0, role: 'member' };
 const chan = id => S.channels.find(c => c.id === id);
 const mate = c => user(c.with.find(x => x !== S.me.id));
-const title = c => c.kind === 'dm' ? mate(c).name : c.name;
+const mates = c => c.with.filter(x => x !== S.me.id).map(user);
+const title = c => c.group ? c.name || mates(c).map(u => u.name).join(', ') || 'Just you' : c.kind === 'dm' ? mate(c).name : c.name;
+/** The picture of a private chat: the other person, or a few heads for a group. */
+const chatFace = (c, s) => c.group ? h('span.face.many', { style: { '--s': s + 'px' }, 'aria-hidden': 'true' }, icon('users')) : face(mate(c), s, presence(mate(c).id));
 const isAdmin = () => S.me.role !== 'member';
-const outranks = u => ({ member: 0, admin: 1, owner: 2 })[S.me.role] > ({ member: 0, admin: 1, owner: 2 })[u.role];
+/** Members can be allowed some of what admins do: invite, channels, messages, people or place. */
+const can = what => isAdmin() || !!S.me.can?.includes(what);
+const power = u => ({ member: 0, admin: 1, owner: 2 })[u.role] + (u.role !== 'member' || u.can?.includes('people') ? .5 : 0), outranks = u => power(S.me) > power(u);
 /** A small computer or phone. Green: in use. Orange: on, but nothing touched for five minutes. Nothing, and a grey face: offline. */
 const presence = id => !S.online.has(id) ? 'off' : 'on' + (S.phones.has(id) ? ' handheld' : '') + (S.idle.has(id) ? ' idle' : '');
-const doing = d => d.call ? (d.state === 'away' ? 'in a call, away' : 'in a call') : { active: 'active', away: 'away', behind: 'in the background' }[d.state];
-const whereabouts = id => (S.devices[id] || []).map(d => `${d.name}: ${doing(d)}`).join(', ') || 'Offline';
-/** A line for every device somebody is here with, and how it is doing. */
-const deviceLines = (id, full = true) => S.devices[id]?.length ? S.devices[id].map(d => h('small.device', { class: d.state }, icon(d.phone ? 'a-phone' : 'a-pc'), `${d.name}${full ? d.app ? ', app' : ', browser' : ''}: ${doing(d)}`)) : [h('small', null, 'Offline')];
+const doing = d => d.call ? (d.state === 'away' ? 'In a call, away' : 'In a call') : { active: 'Active', away: 'Away', behind: 'In the background' }[d.state];
+/** Every device somebody is here with: a picture of it, and how it is doing. What it is exactly shows when you point at it. */
+const deviceLines = id => h('span.devs', null, S.devices[id]?.length ? S.devices[id].map(d => { const what = `${d.name}, ${d.app ? 'app' : 'browser'}`; return h('small.device', { class: d.state, title: what, role: 'img', 'aria-label': `${what}: ${doing(d)}` }, icon(d.phone ? 'a-phone' : 'a-pc'), doing(d)); }) : h('small', null, 'Offline'));
 const face = (u, s, on) => h('span.face', { class: on || '', style: { '--hue': u.hue, ...(s && { '--s': s + 'px' }) }, 'aria-hidden': 'true' }, u.avatar ? h('img', { src: '/files/' + u.avatar, alt: '' }) : [...u.name][0].toUpperCase(), /^on/.test(on || '') && h('span.badge', null, icon(/handheld/.test(on) ? 'a-phone' : 'a-pc')));
 
+const M = makeMore({ h, fill, icon, tap, toast, api, attempt, sheet, sure, S, user, chan, title, face, upload: (...a) => upload(...a), messageView: (...a) => messageView(...a), isAdmin, can, picker: (...a) => picker(...a), pickPeople, groupSheet, editChannel, profile: id => profile(id), recorder: () => recorder(), open: id => open(id), redraw: () => drawLog('keep'), jump: (...a) => jump(...a), settle: () => settle(), touch, clock, call, phone });
 async function start() {
   dead = false; const bag = await servers.arrive(api); if (bag) S.bag = bag;
   try { await api('GET', '/hello'); } catch (e) {
@@ -142,7 +148,8 @@ const heard = {
   ready(m) {
     const again = !!S.me; retry = 0; S.told = false; document.body.classList.remove('lost'); if (call.state === 'off') call.wanted = 0;
     if (S.version && S.version !== m.version && call.state === 'off') return location.reload();
-    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), idle: new Set(m.idle), phones: new Set(m.phones), devices: m.devices, users: new Map(m.users.map(u => [u.id, u])) });
+    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, emojis: m.emojis, reports: m.reports, previews: m.previews, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), idle: new Set(m.idle), phones: new Set(m.phones), devices: m.devices, users: new Map(m.users.map(u => [u.id, u])) });
+    fill($('#about'), `{{app}} ${m.version} · `, h('a', { href: 'https://github.com/jezzabronz/shittalk', target: '_blank', rel: 'noopener noreferrer' }, 'GitHub'));
     $('#gate').hidden = true; $('#gate').replaceChildren(); $('#app').hidden = false; S.logs.clear();
     still.told = 0; say({ t: 'visible', on: !document.hidden }); if (still.on) say({ t: 'idle', on: true }); if (call.state === 'on') call.report();
     servers.take(m.servers, m.pass); drawAll(); tellServers(); lookNewer(); if (phone) { phone.look(); phone.tell('ready'); phone.tell('push', { key: m.pushKey }); tellPhone(); }
@@ -153,17 +160,18 @@ const heard = {
     if (webLater) { webLater = false; const d = sheet('You\'re in', () => [h('p', null, 'One last step: install the web app, so it gets its own icon and window.'), h('button.btn.zing', { onclick: () => { d.close(); webInstall(); } }, icon('download'), 'Install'), h('button.btn', { onclick: () => d.close() }, 'Not now')]); }
     if (bag?.call && chan(bag.call)) { call.muted = !!bag.muted; call.deaf = !!bag.deaf; call.join(bag.call); }
   },
-  message({ message: m }) {
-    const log = S.logs.get(m.channel); if (log?.later) { if (m.user === S.me.id && m.channel === S.here) latest(); } else if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
+  message({ message: m, to }) {
+    if (m.thread) { const there = M.inThread(m) && !document.hidden; if (to?.includes(S.me.id) && m.user !== S.me.id && !there && !M.hush(m, true)) { if (!phone?.quiet()) ding(); toast(`${user(m.user).name} replied in a thread: ${M.brief(m).slice(0, 80)}`, ['Show', () => M.go(m)]); desktop?.popup({ title: `${user(m.user).name}, in a thread`, text: M.brief(m), channel: m.channel }); } return; }
+    const log = S.logs.get(m.channel); if (log?.later) { if (m.user === S.me.id && !m.hook && m.channel === S.here) latest(); } else if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
     const typed = m.channel + ':' + m.user; clearTimeout(S.typing.get(typed)); S.typing.delete(typed); drawTyping();
     const looking = m.channel === S.here && !document.hidden && (!desktop || document.hasFocus()) && $('#log').offsetParent;
-    if (m.user !== S.me.id) { if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!looking && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { if (!phone?.quiet()) ding(); const c = chan(m.channel); desktop?.popup({ title: user(m.user).name + (c && c.kind !== 'dm' ? ` in ${title(c)}` : ''), text: m.text || (m.gif ? 'Sent a GIF' : 'Sent a file'), channel: m.channel }); } }
+    if ((m.user !== S.me.id || m.hook) && (m.hook || !M.blocked(m.user))) { if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!looking && !M.hush(m, tagged(m.text)) && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { if (!phone?.quiet()) ding(); const c = chan(m.channel); desktop?.popup({ title: (m.hook || user(m.user).name) + (c && (c.kind !== 'dm' || c.group) ? ` in ${title(c)}` : ''), text: m.text || m.card?.title || (m.gif ? 'Sent a GIF' : 'Sent a file'), channel: m.channel }); } }
     if (m.channel === S.here) drawLog(m.user === S.me.id && !log?.later ? 'end' : 'keep');
     drawLists(); if (m.channel === S.here) drawTop();
   },
-  changed({ message: m }) { const l = S.logs.get(m.channel)?.list, i = l?.findIndex(x => x.id === m.id); if (i >= 0) l[i] = m; if (m.channel === S.here) drawLog('keep'); },
-  gone({ id, channel }) { const log = S.logs.get(channel); if (log) log.list = log.list.filter(x => x.id !== id); if (channel === S.here) drawLog('keep'); },
-  typing({ channel, user: u }) { const k = channel + ':' + u; clearTimeout(S.typing.get(k)); S.typing.set(k, setTimeout(() => { S.typing.delete(k); drawTyping(); }, 4500)); drawTyping(); },
+  changed({ message: m }) { M.changed(m); if (m.thread) return; const l = S.logs.get(m.channel)?.list, i = l?.findIndex(x => x.id === m.id); if (i >= 0) l[i] = m; if (m.channel === S.here) drawLog('keep'); },
+  gone({ id, channel }) { M.gone(id); const log = S.logs.get(channel); if (log) log.list = log.list.filter(x => x.id !== id); if (channel === S.here) drawLog('keep'); },
+  typing({ channel, user: u }) { if (M.blocked(u)) return; const k = channel + ':' + u; clearTimeout(S.typing.get(k)); S.typing.set(k, setTimeout(() => { S.typing.delete(k); drawTyping(); }, 4500)); drawTyping(); },
   users(m) { S.users = new Map(m.users.map(u => [u.id, u])); Object.assign(S.me, S.users.get(S.me.id)); drawAll(); drawLog('keep'); },
   online(m) { S.online = new Set(m.online); S.idle = new Set(m.idle); S.phones = new Set(m.phones); S.devices = m.devices; for (const e of document.querySelectorAll('[data-devices]')) fill(e, deviceLines(+e.dataset.devices)); drawLists(); drawPeople(); if (chan(S.here)?.kind === 'dm') drawTop(); },
   channels(m) { S.channels = m.channels; if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
@@ -173,6 +181,9 @@ const heard = {
   servers(m) { servers.take(m.servers); tellServers(); }, move() { retry = 0; },
   place(m) { S.place = m.name; drawLists(); }, gifs(m) { S.gifKey = m.key; }, web(m) { S.webSounds = m.on; },
   hush() { call.stopSounds(); clips.hush(); },
+  mine(m) { Object.assign(S.me, m.me); drawAll(); drawLog('keep'); }, emojis(m) { S.emojis = m.emojis; drawLog('keep'); drawAll(); }, previews(m) { S.previews = m.on; }, remind(m) { if (!M.calm() && !phone?.quiet()) ding(); M.remind(m); },
+  reports(m) { if (m.n > S.reports) toast('Somebody reported a message', ['Look', () => settings('watch')]); S.reports = m.n; M.freshWatch(); drawMe(); },
+  seen(m) { const log = S.logs.get(m.channel); if (!log) return; (log.seen ||= {})[m.user] = m.last; if (m.channel === S.here) drawLog('keep'); },
   honk(m) { const s = m.web ? { ...m.web, emoji: '🌐' } : S.sounds.find(x => x.id === m.sound); if (!s) return; call.honk(srcOf(s), () => m.user === S.me.id && toast('That sound isn\'t online any more')); clips.honk(srcOf(s)); const t = document.querySelector(`.tile[data-who="${m.user}"]`); if (t) { const w = h('span.pops', { onanimationend: () => w.remove() }, s.emoji); t.append(w); setTimeout(() => w.remove(), 1500); } },
   ring(m) { if (call.channel === m.channel) return; desktop?.popup({ title: `${user(m.user).name} is calling`, text: 'Click to open the chat and answer.', channel: m.channel }); const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); if (!phone?.quiet()) call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; if (!phone?.quiet()) call.blip(660, 880, 660, 880); },
   moved() { if (call.state !== 'off') call.leave(); },
@@ -185,42 +196,57 @@ function drawAll() { drawLists(); drawMe(); drawPeople(); drawTop(); drawStage()
 function drawLists() {
   if (!S.me) return;
   $('#place').textContent = S.place;
-  const inv = $('#invite'); inv.hidden = !isAdmin(); inv.title = 'Invite someone'; inv.setAttribute('aria-label', 'Invite someone'); if (!inv.firstChild) inv.append(icon('user-plus')); inv.onclick = invites;
+  const inv = $('#invite'); inv.hidden = !can('invite'); inv.title = 'Invite someone'; inv.setAttribute('aria-label', 'Invite someone'); if (!inv.firstChild) inv.append(icon('user-plus')); inv.onclick = invites;
   const row = c => {
     const n = S.unread[c.id], dm = c.kind === 'dm', inside = S.voices.filter(v => v.channel === c.id);
-    return [h('button.chan', { class: [c.id === S.here && 'here', n && 'new', inside.length && 'busy'].filter(Boolean).join(' '), 'aria-current': c.id === S.here ? 'page' : null, onclick: () => { open(c.id); if (c.kind === 'voice' && call.channel !== c.id && !touch) call.join(c.id); } },
-      dm ? face(mate(c), 28, presence(mate(c).id)) : icon(c.kind === 'voice' ? 'volume-2' : 'hash'), h('span', null, title(c)), n && h('i.count', { 'aria-label': n + ' unread' }, n > 99 ? '99+' : String(n))),
+    return [h('button.chan', { class: [c.id === S.here && 'here', M.muted(c.id) && 'hushed', n && 'new', inside.length && 'busy'].filter(Boolean).join(' '), 'aria-current': c.id === S.here ? 'page' : null, onclick: () => { open(c.id); if (c.kind === 'voice' && call.channel !== c.id && !touch) call.join(c.id); } },
+      dm ? chatFace(c, 28) : icon(c.private ? 'lock' : c.kind === 'voice' ? 'volume-2' : 'hash'), h('span', null, title(c)), M.muted(c.id) && icon('bell-off'), n && h('i.count', { 'aria-label': n + ' unread' }, n > 99 ? '99+' : String(n))),
     ...inside.map(v => h('div.incall', { 'data-voice': v.user }, face(user(v.user), 24), h('span', null, user(v.user).name), v.rec && h('i.rec', { title: 'Recording the call' }), v.screen && icon('monitor-up'), v.video && icon('video'), v.deaf ? icon('headphone-off') : v.muted && icon('mic-off')))];
   };
   const part = (name, list, add) => [h('h2', null, name, add), ...list.flatMap(row)];
   const kinds = k => S.channels.filter(c => c.kind === k), plus = (label, go) => tap('plus', label, go);
   const box = $('#lists'), at = box.scrollTop;
-  fill(box, ...part('Text', kinds('text'), isAdmin() && plus('New text channel', () => editChannel('text'))), ...part('Voice', kinds('voice'), isAdmin() && plus('New voice channel', () => editChannel('voice'))), ...part('Private', kinds('dm'), plus('New private chat', newDm)));
+  fill(box, ...part('Text', kinds('text'), can('channels') && plus('New text channel', () => editChannel('text'))), ...part('Voice', kinds('voice'), can('channels') && plus('New voice channel', () => editChannel('voice'))), ...part('Private', kinds('dm'), plus('New private chat', newDm)));
   box.scrollTop = at; talking();
   const total = Object.values(S.unread).reduce((a, b) => a + b, 0);
   document.title = (total ? `(${total}) ` : '') + S.place; (total ? navigator.setAppBadge?.(total) : navigator.clearAppBadge?.())?.catch?.(() => {});
 }
 function drawMe() {
   if (!S.me) return;
-  $('#mebar').replaceChildren(face(S.me, 34), h('span.who', null, S.me.name),
+  $('#mebar').replaceChildren(h('button.mine', { title: 'Your status', onclick: () => M.statusSheet() }, face(S.me, 34), h('span.who', null, S.me.name, M.statusLine(S.me) || '')),
     tap(call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', () => call.mute(), { class: call.muted ? 'off' : '', 'aria-pressed': String(call.muted) }),
     tap(call.deaf ? 'headphone-off' : 'headphones', call.deaf ? 'Hear again' : 'Stop hearing', () => call.deafen(), { class: call.deaf ? 'off' : '', 'aria-pressed': String(call.deaf) }),
-    tap('settings', 'Settings', settings));
+    tap('settings', S.reports ? 'Settings. Reports are waiting' : 'Settings', () => settings(S.reports ? 'watch' : undefined), { class: S.reports ? 'dot' : '' }));
 }
 function drawPeople() {
   if (!S.me) return;
   const all = [...S.users.values()].filter(u => !u.banned), on = all.filter(u => S.online.has(u.id)), off = all.filter(u => !S.online.has(u.id));
-  const row = u => h('button.person', { class: S.online.has(u.id) ? '' : 'away', onclick: () => profile(u.id) }, face(u, 34, presence(u.id)), h('span', null, h('span.named', null, u.name, u.role === 'owner' ? icon('crown') : u.role === 'admin' && icon('shield')), ...deviceLines(u.id, false)));
+  const row = u => h('button.person', { class: S.online.has(u.id) ? '' : 'away', onclick: () => profile(u.id) }, face(u, 34, presence(u.id)), h('span', null, h('span.named', null, u.name, u.role === 'owner' ? icon('crown') : u.role === 'admin' && icon('shield')), M.statusLine(u), deviceLines(u.id)));
   fill($('#people'), h('h2', null, `Online, ${on.length}`), ...on.map(row), ...(off.length ? [h('h2', null, `Offline, ${off.length}`), ...off.map(row)] : []));
 }
 function newDm() {
   const others = [...S.users.values()].filter(u => u.id !== S.me.id && !u.banned);
-  const d = sheet('Who do you want to talk to?', () => others.length ? others.map(u => h('button.person', { onclick: () => { d.close(); dm(u.id); } }, face(u, 34, presence(u.id)), h('span', null, u.name, h('small', null, whereabouts(u.id))))) : h('p.hint', null, 'Nobody else is here yet. Invite someone first.'));
+  const d = sheet('Who do you want to talk to?', () => others.length ? [others.length > 1 && h('button.btn', { onclick: () => { d.close(); pickPeople('New group', 'Start the group', others, 2, true, async (users, name) => goTo((await api('POST', '/groups', { users, name })).id)); } }, icon('users'), 'New group'), ...others.map(u => h('button.person', { onclick: () => { d.close(); dm(u.id); } }, face(u, 34, presence(u.id)), h('span', null, u.name, deviceLines(u.id))))] : h('p.hint', null, 'Nobody else is here yet. Invite someone first.'));
 }
-const dm = id => attempt(async () => { const { id: c } = await api('POST', '/dm', { user: id }); const go = () => chan(c) ? open(c) : setTimeout(go, 50); go(); });
+const goTo = c => { const go = () => chan(c) ? open(c) : setTimeout(go, 50); go(); };
+const dm = id => attempt(async () => goTo((await api('POST', '/dm', { user: id })).id));
+/** Choose several people, and maybe a name. */
+function pickPeople(heading, button, list, least, named, done) {
+  const chosen = new Set(), name = h('input', { maxLength: 32, placeholder: 'Optional' }), b = h('button.btn.zing', { disabled: true, onclick: () => attempt(async () => { b.disabled = true; try { await done([...chosen], name.value); d.close(); } finally { b.disabled = chosen.size < least; } }) }, button);
+  const d = sheet(heading, () => [named && h('label', null, 'Name', name), least > 1 && h('p.hint', null, `Choose at least ${least} people.`),
+    ...list.map(u => h('button.person.pick', { 'aria-pressed': 'false', onclick: e => { const on = !chosen.has(u.id); if (on) chosen.add(u.id); else chosen.delete(u.id); e.currentTarget.setAttribute('aria-pressed', String(on)); b.disabled = chosen.size < least; } }, face(u, 34, presence(u.id)), h('span', null, u.name, deviceLines(u.id)), h('i.tick'))), b]);
+}
+function groupSheet(id) {
+  const c = chan(id), others = [...S.users.values()].filter(u => !u.banned && !c.with.includes(u.id));
+  const d = sheet('This group', () => [h('form.line', { onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/groups/' + id, { name: e.target.name.value }); toast('Saved'); d.close(); }); } }, h('input', { name: 'name', value: c.name, maxLength: 32, placeholder: 'Name, optional', 'aria-label': 'Name of this group', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')),
+    ...c.with.map(user).map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34, presence(u.id)), h('span', null, u.name, deviceLines(u.id)))),
+    others.length > 0 && h('button.btn', { onclick: () => { d.close(); pickPeople('Add people', 'Add them', others, 1, false, users => api('POST', `/groups/${id}/people`, { users })); } }, icon('user-plus'), 'Add people'), others.length > 0 && h('p.hint', null, 'People you add can read everything said here before.'),
+    h('button.btn.stop', { onclick: async () => { if (await sure('Leave this group?', c.with.length > 1 ? 'Somebody in it has to add you to get back in. Your messages stay.' : 'You are the last one here, so its messages and files are deleted.', 'Leave')) { await attempt(() => api('DELETE', '/groups/' + id)); d.close(); } } }, 'Leave')]);
+}
 function editChannel(kind, c) {
-  const d = sheet(c ? 'Change ' + c.name : kind === 'voice' ? 'New voice channel' : 'New text channel', () => [h('form', { style: { display: 'grid', gap: '16px' }, onsubmit: e => { e.preventDefault(); attempt(async () => { await api(c ? 'PATCH' : 'POST', '/channels' + (c ? '/' + c.id : ''), { kind, name: e.target.name.value }); d.close(); }); } },
-    h('label', null, 'Name', h('input', { name: 'name', value: c?.name || '', required: true, maxLength: 32 })), h('div.line', null, h('button.btn.zing', null, c ? 'Save' : 'Create'), c && h('button.btn.stop', { type: 'button', onclick: async () => { if (await sure(`Delete ${c.name}?`, 'Every message and file in it goes too. This can\'t be undone.', 'Delete')) { await attempt(() => api('DELETE', '/channels/' + c.id)); d.close(); } } }, 'Delete')))]);
+  const chosen = new Set(c?.people || []), others = [...S.users.values()].filter(u => !u.banned && u.id !== S.me.id), list = h('div', { hidden: !c?.private, style: { gap: '4px' } }, h('p.hint', null, 'Choose who can see it. The owner always can.'), others.map(u => h('button.person.pick', { type: 'button', 'aria-pressed': String(chosen.has(u.id)), onclick: e => { const on = !chosen.has(u.id); if (on) chosen.add(u.id); else chosen.delete(u.id); e.currentTarget.setAttribute('aria-pressed', String(on)); } }, face(u, 34), h('span', null, u.name), h('i.tick'))));
+  const d = sheet(c ? 'Change ' + c.name : kind === 'voice' ? 'New voice channel' : 'New text channel', () => [h('form', { style: { display: 'grid', gap: '16px' }, onsubmit: e => { e.preventDefault(); const f = e.target, closed = f.closed.checked; attempt(async () => { await api(c ? 'PATCH' : 'POST', '/channels' + (c ? '/' + c.id : ''), { kind, name: f.name.value, ...((closed || c?.private) && { private: closed, people: [...chosen] }) }); d.close(); }); } },
+    h('label', null, 'Name', h('input', { name: 'name', value: c?.name || '', required: true, maxLength: 32 })), h('label.tickbox', null, h('input', { type: 'checkbox', name: 'closed', checked: !!c?.private, onchange: e => { list.hidden = !e.target.checked; } }), h('span', null, 'Private. Only people you choose can see it')), list, h('div.line', null, h('button.btn.zing', null, c ? 'Save' : 'Create'), c && h('button.btn.stop', { type: 'button', onclick: async () => { if (await sure(`Delete ${c.name}?`, 'Every message and file in it goes too. This can\'t be undone.', 'Delete')) { await attempt(() => api('DELETE', '/channels/' + c.id)); d.close(); } } }, 'Delete')))]);
 }
 
 // ---------- Opening a channel ----------
@@ -238,7 +264,7 @@ async function open(id, quiet) {
   if (!S.logs.has(id)) {
     $('#log').replaceChildren();
     const r = await attempt(() => api('GET', `/channels/${id}/messages`)); if (!r) return;
-    S.logs.set(id, { list: r.messages, more: r.more, later: r.later });
+    S.logs.set(id, { list: r.messages, more: r.more, later: r.later, seen: r.seen });
   }
   if (S.here !== id) return;
   const n = S.unread[id], list = S.logs.get(id).list; if (n) S.freshFrom = list.filter(m => m.user !== S.me.id).slice(-n)[0]?.id;
@@ -250,9 +276,9 @@ function drawTop() {
   const c = chan(S.here); if (!c || !S.me) return;
   const inThis = call.channel === c.id, voice = c.kind === 'voice';
   fill($('#top'), tap('arrow-left', 'Back to channels', () => { S.drafts[S.here] = $('#composer textarea')?.value || ''; $('#app').classList.remove('in'); drawLists(); }, { id: 'back' }),
-    c.kind === 'dm' ? face(mate(c), 32, presence(mate(c).id)) : icon(voice ? 'volume-2' : 'hash'), h('h1', null, title(c), c.kind === 'dm' && h('small', null, whereabouts(mate(c).id))),
+    c.kind === 'dm' ? chatFace(c, 32) : icon(c.private ? 'lock' : voice ? 'volume-2' : 'hash'), h('h1', null, title(c), c.group ? h('small', null, `${c.with.length} ${c.with.length === 1 ? 'person' : 'people'}`) : c.kind === 'dm' && [M.statusLine(mate(c)), deviceLines(mate(c).id)]),
     c.kind === 'dm' && !inThis && tap('phone', 'Call ' + title(c), () => call.join(c.id)), (voice || c.kind === 'dm' && inThis) && tap('message-square', S.chatToo ? 'Hide the chat' : 'Show the chat', () => { S.chatToo = beside(!S.chatToo); drawStage(); drawTop(); drawLog('end'); seen(S.here); }, { 'aria-pressed': String(!!S.chatToo), class: !S.chatToo && S.unread[c.id] ? 'dot' : '' }),
-    c.kind !== 'dm' && isAdmin() && tap('pencil', 'Change this channel', () => editChannel(c.kind, c)), tap('users', 'People', () => people(true)));
+    tap('users', 'People', () => people(true)), tap('ellipsis', 'This chat', () => M.chatSheet(c.id)));
   const bar = $('#callbar'); bar.hidden = call.state === 'off' || inThis;
   if (!bar.hidden) { bar.replaceChildren(icon('volume-2'), `In a call: ${title(chan(call.channel) || { name: 'call' })}. Go back to it`); bar.onclick = () => open(call.channel); }
 }
@@ -260,20 +286,22 @@ function drawTop() {
 // ---------- Messages ----------
 const atEnd = () => { const l = $('#log'); return !S.logs.get(S.here)?.later && l.scrollHeight - l.scrollTop - l.clientHeight < 90; };
 const tagged = t => t.toLowerCase().split(/[^\p{L}\p{N}_.@-]+/u).some(w => ['@everyone', '@' + S.me.name.toLowerCase()].includes(w.replace(/[.-]+$/, '')));
-/** Turns *stars*, `ticks`, links and @names into elements. */
+/** Turns *stars*, ~~waves~~, ||bars||, > quotes, `ticks`, links, @names and :our-emoji: into elements. */
 function rich(text) {
-  const out = [], re = /```\n?([\s\S]+?)```|`([^`\n]+)`|\*\*([^\n]+?)\*\*|\*([^*\s](?:[^*\n]*[^*\s])?)\*|(https?:\/\/[^\s<>"]+)|@([\p{L}\p{N}_.-]+)/gu;
+  const out = [], re = /```\n?(?<pre>[\s\S]+?)```|`(?<code>[^`\n]+)`|(?<![^\n])> ?(?<quote>[^\n]+)\n?|\|\|(?<spoiler>[\s\S]+?)\|\||~~(?<gone>[^\n]+?)~~|\*\*(?<bold>[^\n]+?)\*\*|\*(?<slant>[^*\s](?:[^*\n]*[^*\s])?)\*|(?<link>https?:\/\/[^\s<>"|]+)|:(?<own>[\w-]{2,24}):|@(?<who>[\p{L}\p{N}_.-]+)/gu;
   let at = 0;
   for (const m of text.matchAll(re)) {
-    let end = m.index + m[0].length, e;
-    if (m[1]) e = h('pre', null, m[1]); else if (m[2]) e = h('code', null, m[2]); else if (m[3]) e = h('strong', null, rich(m[3])); else if (m[4]) e = h('em', null, rich(m[4]));
-    else if (m[5]) { const url = m[5].replace(/[.,!?:;'")\]]+$/, ''); end = m.index + url.length; let ok = null; try { ok = new URL(url).href; } catch { /* leave as text */ } e = ok ? h('a', { href: ok, target: '_blank', rel: 'noopener noreferrer' }, url) : url; }
-    else { const n = m[6].replace(/[.-]+$/, ''); if (n.toLowerCase() !== 'everyone' && ![...S.users.values()].some(u => u.name.toLowerCase() === n.toLowerCase())) continue; end = m.index + 1 + n.length; e = h('span.tag', null, '@' + n); }
+    const g = m.groups; let end = m.index + m[0].length, e;
+    if (g.pre) e = h('pre', null, g.pre); else if (g.code) e = h('code', null, g.code); else if (g.bold) e = h('strong', null, rich(g.bold)); else if (g.slant) e = h('em', null, rich(g.slant)); else if (g.gone) e = h('s', null, rich(g.gone)); else if (g.quote) e = h('blockquote', null, rich(g.quote));
+    else if (g.spoiler) { const show = ev => { if (e.classList.contains('shown')) return; ev.preventDefault(); ev.stopPropagation(); e.classList.add('shown'); e.removeAttribute('role'); e.removeAttribute('aria-label'); inner.inert = false; }, inner = h('span', null, rich(g.spoiler)); inner.inert = true; e = h('span.spoiler', { role: 'button', tabIndex: 0, title: 'Spoiler. Click to show it', 'aria-label': 'Spoiler. Show it', onclick: show, onkeydown: ev => { if (ev.key === 'Enter' || ev.key === ' ') show(ev); } }, inner); }
+    else if (g.link) { const url = g.link.replace(/[.,!?:;'")\]]+$/, ''); end = m.index + url.length; let ok = null; try { ok = new URL(url).href; } catch { /* leave as text */ } e = ok ? h('a', { href: ok, target: '_blank', rel: 'noopener noreferrer' }, url) : url; }
+    else if (g.own) { e = M.emoji(m[0]); if (e === m[0]) continue; }
+    else { const n = g.who.replace(/[.-]+$/, ''); if (n.toLowerCase() !== 'everyone' && ![...S.users.values()].some(u => u.name.toLowerCase() === n.toLowerCase())) continue; end = m.index + 1 + n.length; e = h('span.tag', null, '@' + n); }
     out.push(text.slice(at, m.index), e); at = end;
   }
   out.push(text.slice(at)); return out;
 }
-const onlyEmoji = t => t.length <= 24 && /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|[\u{E0020}-\u{E007F}]|[0-9#*]\ufe0f?\u20e3|\u200d|\ufe0f|\s)+$/u.test(t);
+const onlyEmoji = t => /^(?::[\w-]{2,24}:\s*){1,6}$/.test(t) && t.match(/:[\w-]+:/g).every(e => M.emoji(e) !== e) || t.length <= 24 && /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|[\u{E0020}-\u{E007F}]|[0-9#*]\ufe0f?\u20e3|\u200d|\ufe0f|\s)+$/u.test(t);
 function fileView(f) {
   const src = '/files/' + f.id, kind = f.type.split('/')[0];
   const grew = { onload: settle, onloadedmetadata: settle };
@@ -289,29 +317,31 @@ function drawLog(where) {
   const end = where === 'end' || stick && atEnd(), fromEnd = box.scrollHeight - box.scrollTop, top = box.scrollTop, focus = document.activeElement?.closest?.('.msg')?.dataset.id;
   // Keep playing videos and loaded pictures: reuse any message that hasn't changed.
   const old = new Map([...box.querySelectorAll('.msg')].map(e => [e.dataset.id, e])), kids = []; let prev;
-  if (!log.more) kids.push(h('div.empty', null, h('h2', null, c.kind === 'dm' ? `You and ${title(c)}` : `Welcome to ${title(c)}`), h('p', null, c.kind === 'dm' ? 'Only the two of you can see this chat.' : 'This is the very start of the channel.')));
+  if (!log.more) kids.push(h('div.empty', null, h('h2', null, c.group && c.name ? c.name : c.kind === 'dm' ? `You and ${title(c)}` : `Welcome to ${title(c)}`), h('p', null, c.group ? 'Only the people in this group can see it.' : c.kind === 'dm' ? 'Only the two of you can see this chat.' : 'This is the very start of the channel.')));
   for (const m of log.list) {
     if (!prev || dayOf(prev.at) !== dayOf(m.at)) { kids.push(h('div.day', null, dayName(m.at))); prev = null; }
     if (m.id === S.freshFrom) { kids.push(h('div.fresh', null, 'New')); prev = null; }
-    const first = !prev || prev.user !== m.user || m.at - prev.at > 420_000 || !!m.reply, u = user(m.user);
-    const key = JSON.stringify([m, first, u.name, u.hue, u.avatar, m.reply && user(m.reply.user).name]), was = old.get(String(m.id));
+    const first = !prev || prev.user !== m.user || prev.hook !== m.hook || m.at - prev.at > 420_000 || !!m.reply, u = user(m.user);
+    const key = JSON.stringify([m, first, !!M.hidden(m), S.emojis.length, c.kind, u.name, u.hue, u.avatar, m.reply && user(m.reply.user).name]), was = old.get(String(m.id));
     kids.push(was?.key === key ? was : Object.assign(messageView(m, first), { key })); prev = m;
   }
+  const read = M.seenBy(log); if (read) kids.push(read);
   box.replaceChildren(...kids);
   box.scrollTop = end ? box.scrollHeight : where === 'older' ? box.scrollHeight - fromEnd : top; stick = end;
   toLatest();
   if (focus) box.querySelector(`.msg[data-id="${focus}"] .tools button`)?.focus({ preventScroll: true });
 }
-function messageView(m, first) {
-  const u = user(m.user), mine = m.user === S.me.id, c = chan(m.channel);
+function messageView(m, first, inThread) {
+  const u = user(m.user), mine = m.user === S.me.id && !m.hook, c = chan(m.channel), hidden = M.hidden(m); if (!c) return h('article.msg'); if (hidden) return h('article.msg', { class: first ? 'first' : '', 'data-id': m.id }, h('span'), h('div.body', null, hidden));
   return h('article.msg', { onanimationend: e => { if (e.target === e.currentTarget) e.target.classList.remove('arrive'); }, class: [first && 'first', !mine && tagged(m.text) && 'me-tagged', S.justIn === m.id && 'arrive'].filter(Boolean).join(' '), 'data-id': m.id, onclick: e => { if (touch && !e.target.closest('a,button,img,video,audio')) { const on = e.currentTarget.classList.contains('picked'); document.querySelectorAll('.picked').forEach(x => x.classList.remove('picked')); e.currentTarget.classList.toggle('picked', !on); } } },
-    first ? Object.assign(face(u, 40), { onclick: () => profile(u.id) }) : h('time', null, clock(m.at)),
-    h('div.body', null, first && h('div.head', null, h('b', null, u.name), h('time', { title: new Date(m.at).toLocaleString() }, clock(m.at))),
+    first ? m.hook ? h('span.face.many', { 'aria-hidden': 'true' }, icon('webhook')) : Object.assign(face(u, 40), { onclick: () => profile(u.id) }) : h('time', null, clock(m.at)),
+    h('div.body', null, first && h('div.head', null, h('b', null, m.hook || u.name), h('time', { title: new Date(m.at).toLocaleString() }, clock(m.at)), m.hook && h('span.hint', null, 'webhook')),
+      (m.pinned || m.expires) && h('div.marks', null, m.pinned && h('span', null, icon('pin'), 'Pinned'), m.expires && h('span', { title: `Goes ${new Date(m.expires).toLocaleString()}` }, icon('timer'), 'Disappears')),
       m.reply && h('button.quote', { onclick: () => m.reply.id && $('#log').querySelector(`[data-id="${m.reply.id}"]`)?.scrollIntoView({ block: 'center' }) }, m.reply.id ? `${user(m.reply.user).name}: ${m.reply.text || 'a file'}` : 'A deleted message'),
-      m.text && h('div.text', { class: onlyEmoji(m.text) ? 'big' : '' }, rich(m.text), m.edited && h('span.hint', null, ' (edited)')), m.files.length > 0 && h('div.files', null, m.files.map(fileView)), m.gif && h('img.gif', { src: m.gif.url, width: m.gif.w, height: m.gif.h, alt: m.gif.title || 'GIF', title: m.gif.title, loading: 'lazy', referrerPolicy: 'no-referrer', onload: settle }),
-      Object.keys(m.reactions).length > 0 && h('div.reacts', null, Object.entries(m.reactions).map(([e, who]) => h('button', { class: who.includes(S.me.id) ? 'mine' : '', title: who.map(x => user(x).name).join(', '), 'aria-label': `${e}, ${who.length}`, onclick: () => react(m, e) }, h('span.emo', null, e), String(who.length))))),
-    h('div.tools', null, tap('smile-plus', 'React', () => pickEmoji(e => react(m, e))), tap('reply', 'Reply', () => { S.reply = m; S.editing = null; drawComposer(true); }), mine && tap('pencil', 'Edit', () => { S.editing = m; S.reply = null; drawComposer(true); }),
-      (mine || isAdmin() && c.kind !== 'dm') && tap('trash-2', 'Delete', async () => { if (await sure('Delete this message?', m.text.slice(0, 120) || 'Its files go too.', 'Delete')) attempt(() => api('DELETE', '/messages/' + m.id)); })));
+      m.text && h('div.text', { class: onlyEmoji(m.text) ? 'big' : '' }, rich(m.text), m.edited && h('span.hint', null, ' (edited)')), m.files.length > 0 && h('div.files', null, m.files.map(fileView)), m.gif && h('img.gif', { src: m.gif.url, width: m.gif.w, height: m.gif.h, alt: m.gif.title || 'GIF', title: m.gif.title, loading: 'lazy', referrerPolicy: 'no-referrer', onload: settle }), ...M.extras(inThread ? { ...m, replies: null } : m),
+      Object.keys(m.reactions).length > 0 && h('div.reacts', null, Object.entries(m.reactions).map(([e, who]) => h('button', { class: who.includes(S.me.id) ? 'mine' : '', title: who.map(x => user(x).name).join(', '), 'aria-label': `${e}, ${who.length}`, onclick: () => react(m, e) }, h('span.emo', null, M.emoji(e)), String(who.length))))),
+    h('div.tools', null, tap('smile-plus', 'React', () => pickEmoji(e => react(m, e))), !inThread && tap('reply', 'Reply', () => { S.reply = m; S.editing = null; drawComposer(true); }), mine && tap('pencil', 'Edit', () => { M.thread?.d.close(); S.editing = m; S.reply = null; drawComposer(true); }),
+      ...M.tools(m).slice(inThread && !m.thread ? 1 : 0), (mine || can('messages') && c.kind !== 'dm') && tap('trash-2', 'Delete', async () => { if (await sure('Delete this message?', m.replies ? 'The replies in its thread go too.' : m.text.slice(0, 120) || 'Its files go too.', 'Delete')) attempt(() => api('DELETE', '/messages/' + m.id)); })));
 }
 const react = (m, e) => attempt(() => api('POST', `/messages/${m.id}/react`, { emoji: e }));
 const EMOJI = '💩 👍 👎 ❤️ 😂 🤣 😆 😊 😍 😎 🤔 🙄 😬 😴 🤯 😱 😭 😡 🤬 🥳 🤢 💩 🤡 💀 👀 🙏 👏 💪 🤝 🫡 🤷 🤦 🖕 🔥 ✨ 🎉 💯 ✅ ❌ ⚠️ 🍺 🍻 🍕 ☕ 🎮 🎵 🚀 ✈️ 🚗 🏆 💰 🌈'.split(' ');
@@ -319,7 +349,7 @@ let emojis; const GROUPS = [[0, '😀', 'Smileys'], [1, '👋', 'People'], [3, '
 const recent = () => { try { return JSON.parse(localStorage.getItem('emoji')) || []; } catch { return []; } };
 const pickEmoji = done => picker(done);
 /** Emoji, and in the composer also GIFs and stickers. */
-function picker(done, gif, page = 'emoji') {
+function picker(done, gif, page = 'emoji', sticker) {
   let tone = +localStorage.getItem('tone') || 0, turn = 0, next = '', busy = false; const later = f => { let t; return () => { clearTimeout(t); t = setTimeout(f, 180); }; };
   const use = e => { localStorage.setItem('emoji', JSON.stringify([e, ...recent().filter(x => x !== e)].slice(0, 36))); d.close(); done(e); };
   const cell = ([e, words,, tones]) => { const c = tone && tones ? tones[tone - 1] : e; return h('button', { type: 'button', title: words.split(' ').slice(0, 6).join(' '), onclick: () => use(c) }, c); };
@@ -335,7 +365,7 @@ function picker(done, gif, page = 'emoji') {
     return [h('div.line', null, q, h('select', { 'aria-label': 'Skin tone', onchange: e => { tone = +e.target.value; localStorage.setItem('tone', tone); show(); } }, ['✋', '✋🏻', '✋🏼', '✋🏽', '✋🏾', '✋🏿'].map((t, i) => h('option', { value: i, selected: i === tone }, t)))), h('nav.groups', null, [['r', '🕘', 'Recent'], ...GROUPS].map(([g, e, name]) => h('button', { type: 'button', title: name, 'aria-label': name, onclick: () => go(g) }, e))), body];
   }
   function gifPage(kind) {
-    if (!S.gifKey) return isAdmin() ? [h('p', null, 'GIFs and stickers come from KLIPY, which is free but needs a key from you. It takes a couple of minutes, once, for everyone here.'), h('button.btn.zing', { onclick: () => { d.close(); settings('place'); } }, 'Set it up')] : [h('p.hint', null, 'GIFs aren\'t set up here yet. An admin can turn them on under Settings, This place. You can still attach a GIF of your own with the paperclip.')];
+    if (!S.gifKey) return can('place') ? [h('p', null, 'GIFs and stickers come from KLIPY, which is free but needs a key from you. It takes a couple of minutes, once, for everyone here.'), h('button.btn.zing', { onclick: () => { d.close(); settings('place'); } }, 'Set it up')] : [h('p.hint', null, 'GIFs aren\'t set up here yet. An admin can turn them on under Settings, This place. You can still attach a GIF of your own with the paperclip.')];
     const grid = h('div.gifs'), body = h('div.scroll', { onscroll: () => { if (next && !busy && body.scrollHeight - body.scrollTop - body.clientHeight < 500) load(true); } }, grid), q = h('input', { type: 'search', placeholder: 'Search KLIPY', 'aria-label': 'Search KLIPY', oninput: later(() => load()) });
     async function load(more) {
       const mine = more ? turn : ++turn, term = q.value.trim(); busy = true;
@@ -350,9 +380,10 @@ function picker(done, gif, page = 'emoji') {
     }
     load(); if (!touch) setTimeout(() => q.focus()); return [q, body, h('p.hint', null, 'Powered by KLIPY. It sees your searches and your internet address, not your chats.')];
   }
-  const d = sheet(gif ? 'Add something' : 'Pick an emoji', () => { turn++; next = ''; return [gif && h('div.seg', null, [['emoji', 'Emoji'], ['gifs', 'GIFs'], ['stickers', 'Stickers']].map(([k, t]) => h('button', { type: 'button', 'aria-pressed': String(page === k), onclick: () => { page = k; d.redraw(); } }, t))), ...(page === 'emoji' ? emojiPage() : gifPage(page))]; }, 'picker');
+  const d = sheet(gif ? 'Add something' : 'Pick an emoji', () => { turn++; next = ''; return [h('div.seg', null, [['emoji', 'Emoji'], ['own', 'Ours'], ...(gif ? [['gifs', 'GIFs'], ['stickers', 'Stickers']] : [])].map(([k, t]) => h('button', { type: 'button', 'aria-pressed': String(page === k), onclick: () => { page = k; d.redraw(); } }, t))), ...(page === 'emoji' ? emojiPage() : page === 'own' ? M.ownPage(() => d, done, sticker) : gifPage(page))]; }, 'picker');
 }
-const sendGif = g => attempt(async () => { const id = S.here, r = await api('POST', `/channels/${id}/messages`, { text: '', gif: g, reply: S.reply?.id }); if (S.here === id) { S.reply = null; S.freshFrom = null; drawComposer(true); } heard.message({ message: r.message }); });
+const sendSticker = id => sendGif(null, id);
+const sendGif = (g, sticker) => attempt(async () => { const id = S.here, r = await api('POST', `/channels/${id}/messages`, { text: '', gif: g, sticker, reply: S.reply?.id }); if (S.here === id) { S.reply = null; S.freshFrom = null; drawComposer(true); } heard.message({ message: r.message }); });
 function drawTyping() { const who = [...S.typing.keys()].filter(k => k.startsWith(S.here + ':')).map(k => user(+k.split(':')[1]).name); $('#typing').textContent = !who.length ? '' : who.length > 3 ? 'Several people are typing' : who.join(' and ') + (who.length > 1 ? ' are' : ' is') + ' typing'; }
 $('#log').addEventListener('scroll', async () => {
   stick = atEnd(); if (stick && S.unread[S.here]) seen(S.here); toLatest();
@@ -363,7 +394,7 @@ $('#log').addEventListener('scroll', async () => {
 }, { passive: true });
 new ResizeObserver(settle).observe($('#log'));
 function toLatest() { const b = $('#latest'), l = $('#log'), log = S.logs.get(S.here); b.hidden = !log || !l.offsetParent || !log.later && l.scrollHeight - l.scrollTop - l.clientHeight < 900; if (!b.firstChild) { b.append(icon('arrow-down'), 'Latest'); b.onclick = latest; } }
-async function latest() { const id = S.here; if (S.logs.get(id)?.later) { const r = await attempt(() => api('GET', `/channels/${id}/messages`)); if (!r) return; S.logs.set(id, { list: r.messages, more: r.more, later: false }); } if (S.here === id) { drawLog('end'); seen(id); } }
+async function latest() { const id = S.here; if (S.logs.get(id)?.later) { const r = await attempt(() => api('GET', `/channels/${id}/messages`)); if (!r) return; S.logs.set(id, { list: r.messages, more: r.more, later: false, seen: r.seen }); } if (S.here === id) { drawLog('end'); seen(id); } }
 
 // ---------- Searching ----------
 const F = { q: '', all: false, list: null, more: false, turn: 0 }; let findLater;
@@ -385,14 +416,14 @@ function drawHits() {
   const box = $('#hits'), on = !!F.list; box.hidden = !on; $('#chat').classList.toggle('finding', on); if (!on) { box.replaceChildren(); toLatest(); return; }
   const scope = (all, t) => h('button', { type: 'button', 'aria-pressed': String(F.all === all), onclick: () => { F.all = all; find(); } }, t), when = t => new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short', ...(new Date(t).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }) + ', ' + clock(t);
   fill(box, h('div.scope', null, h('div.seg', null, scope(false, 'This chat'), scope(true, 'Everywhere')), tap('x', 'Close the search', endFind)),
-    F.list.length ? F.list.map(m => h('button.hit', { type: 'button', onclick: () => jump(m.channel, m.id) }, face(user(m.user), 30), h('span', null, h('span.head', null, h('b', null, user(m.user).name), h('time', null, when(m.at)), F.all && chan(m.channel) && h('em', null, (chan(m.channel).kind === 'dm' ? '' : '#') + title(chan(m.channel)))), h('span.text', null, marked(m.text || m.gif?.title || m.files.map(f => f.name).join(', ') || 'GIF'))))) : h('p.hint', null, 'Nothing found. Try fewer words, or from:name to see what one person said.'),
+    F.list.length ? F.list.map(m => h('button.hit', { type: 'button', onclick: () => M.go(m) }, face(user(m.user), 30), h('span', null, h('span.head', null, h('b', null, m.hook || user(m.user).name), h('time', null, when(m.at)), F.all && chan(m.channel) && h('em', null, (chan(m.channel).kind === 'dm' ? '' : '#') + title(chan(m.channel)))), h('span.text', null, marked(m.text || m.card?.title || m.gif?.title || m.files.map(f => f.name).join(', ') || 'GIF'))))) : h('p.hint', null, 'Nothing found. Try fewer words, or from:name to see what one person said.'),
     F.more && h('button.btn', { type: 'button', onclick: () => find(true) }, 'Older results'));
 }
 async function jump(channel, id) {
   if (S.here !== channel) await open(channel); if (S.here !== channel) return;
   const r = await attempt(() => api('GET', `/channels/${channel}/messages?around=${id}`)); if (!r || S.here !== channel) return;
   if (!r.messages.some(m => m.id === id)) return toast('That message is gone');
-  S.logs.set(channel, { list: r.messages, more: r.more, later: r.later }); endFind(); if ($('#chat').hidden) { S.chatToo = beside(true); drawStage(); }
+  S.logs.set(channel, { list: r.messages, more: r.more, later: r.later, seen: r.seen }); endFind(); if ($('#chat').hidden) { S.chatToo = beside(true); drawStage(); }
   stick = false; drawLog('keep'); const e = $('#log').querySelector(`.msg[data-id="${id}"]`); e.scrollIntoView({ block: 'center' }); stick = false; e.classList.add('found'); setTimeout(() => e.classList.remove('found'), 2600); toLatest();
 }
 
@@ -403,14 +434,15 @@ function drawComposer(keepText) {
   const c = chan(S.here), form = $('#composer'), text = S.editing ? S.editing.text : keepText ? form.querySelector('textarea')?.value ?? '' : S.drafts[S.here] || '';
   const area = h('textarea', { rows: 1, value: text, maxLength: 4000, placeholder: 'Message ' + title(c), 'aria-label': 'Message ' + title(c), enterKeyHint: touch ? 'enter' : 'send',
     oninput: () => { grow(); if (Date.now() - lastTyped > 2500 && area.value) { lastTyped = Date.now(); say({ t: 'typing', channel: S.here }); } },
-    onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); form.requestSubmit(); } else if (e.key === 'Escape' && (S.reply || S.editing)) { S.reply = S.editing = null; drawComposer(); } else if (e.key === 'ArrowUp' && !area.value) { const m = S.logs.get(S.here)?.list.filter(x => x.user === S.me.id).at(-1); if (m) { e.preventDefault(); S.editing = m; drawComposer(true); } } },
+    onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); form.requestSubmit(); } else if (e.key === 'Escape' && (S.reply || S.editing)) { S.reply = S.editing = null; drawComposer(); } else if (e.key === 'ArrowUp' && !area.value) { const m = S.logs.get(S.here)?.list.filter(x => x.user === S.me.id && !x.hook).at(-1); if (m) { e.preventDefault(); S.editing = m; drawComposer(true); } } },
     onpaste: e => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); add(f); } } });
   const type = e => { area.setRangeText(e, area.selectionStart, area.selectionEnd, 'end'); area.focus(); grow(); };
+  const wrap = (a, b) => { const from = area.selectionStart, to = area.selectionEnd, mid = area.value.slice(from, to), start = a === '> ' && from > 0 && area.value[from - 1] !== '\n' ? '\n' + a : a; area.setRangeText(start + (a === '> ' ? mid.replace(/\n/g, '\n> ') : mid) + b, from, to, 'end'); if (!mid) area.selectionStart = area.selectionEnd = from + start.length; area.focus(); grow(); };
   const grow = () => { area.style.height = 'auto'; area.style.height = area.scrollHeight + 'px'; };
   const pick = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { add([...pick.files]); pick.value = ''; } });
   form.replaceChildren(...[(S.reply || S.editing) && h('div.above', null, h('span', null, S.editing ? 'Editing your message' : `Replying to ${user(S.reply.user).name}`), tap('x', 'Cancel', () => { S.reply = S.editing = null; drawComposer(); })),
     S.adding.length > 0 && h('div.adding', null, S.adding.map(f => h('div', null, h('span', null, f.name), h('span.hint', null, f.id ? '' : f.pct + '%'), tap('x', 'Remove ' + f.name, () => { f.stop?.(); S.adding = S.adding.filter(x => x !== f); drawComposer(true); })))),
-    h('div.row', null, !S.editing && [tap('paperclip', 'Add files', () => pick.click()), tap('camera', 'Record a video message', recorder)], pick, area, !S.editing && h('button.ghost.gifs', { type: 'button', title: 'Add a GIF or sticker', 'aria-label': 'Add a GIF or sticker', onclick: () => picker(type, sendGif, 'gifs') }, 'GIF'), tap('smile-plus', 'Add an emoji', () => picker(type, S.editing ? null : sendGif)), tap('send-horizontal', S.editing ? 'Save' : 'Send', null, { type: 'submit', class: 'send' }))].filter(Boolean));
+    h('div.row', null, !S.editing && [tap('paperclip', 'Add files', () => pick.click()), tap('plus', 'Add a poll, an event or a video', () => M.addSheet(wrap)), tap('mic', 'Record a voice message', () => M.voice(), { class: 'say' })], pick, area, !S.editing && h('button.ghost.gifs', { type: 'button', title: 'Add a GIF or sticker', 'aria-label': 'Add a GIF or sticker', onclick: () => picker(type, sendGif, 'gifs', sendSticker) }, 'GIF'), tap('smile-plus', 'Add an emoji', () => picker(type, S.editing ? null : sendGif, 'emoji', S.editing ? null : sendSticker)), tap('send-horizontal', S.editing ? 'Save' : 'Send', null, { type: 'submit', class: 'send' }))].filter(Boolean));
   grow(); if (keepText) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
 }
 $('#composer').onsubmit = async e => {
@@ -458,7 +490,7 @@ function shared(m) {
     d.close(); await open(c.id); if (c.kind !== 'text' && c.kind !== 'dm' && !S.chatToo) { S.chatToo = beside(true); drawStage(); drawLog('end'); }
     const got = await attempt(() => Promise.all(m.files.map(async f => new File([await (await fetch(f.url)).blob()], f.name, { type: f.type })))); if (!got || S.here !== c.id) return;
     if (m.text) { const area = $('#composer textarea'); area.value = [area.value.trim(), m.text].filter(Boolean).join('\n'); area.dispatchEvent(new Event('input')); } if (got.length) add(got);
-  } }, c.kind === 'dm' ? face(mate(c), 34, presence(mate(c).id)) : icon(c.kind === 'voice' ? 'volume-2' : 'hash'), h('span', null, title(c)))));
+  } }, c.kind === 'dm' ? chatFace(c, 34) : icon(c.kind === 'voice' ? 'volume-2' : 'hash'), h('span', null, title(c)))));
 }
 let over; const main = $('#main');
 main.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); main.classList.add('dropping'); clearTimeout(over); over = setTimeout(() => main.classList.remove('dropping'), 200); } });
@@ -570,7 +602,7 @@ function arrivals(was, now) {
   const here = (list, v) => list.some(x => x.user === v.user && x.channel === v.channel); for (const v of was) if (!here(now, v)) gone.set(v.user + ' ' + v.channel, Date.now());
   if (now.some(v => v.user !== S.me.id && !here(was, v) && (call.state === 'off' || v.channel === call.channel) && Date.now() - (gone.get(v.user + ' ' + v.channel) || 0) > 6000)) ding('join');
 }
-const soundsView = () => h('div.pads', null, h('button.pad', { 'data-k': 'rec', class: clips.on ? 'taping' : '', onclick: () => clips.on ? endClip() : clipSheet() }, clips.on ? icon('square') : icon('circle'), clips.on ? 'Stop recording' : 'Record the call'), h('button.pad', { 'data-k': 'web', onclick: webSheet }, icon('globe'), 'Find sounds online'), h('button.pad', { 'data-k': 'hush', title: 'For everyone in the call', onclick: () => say({ t: 'hush' }) }, icon('volume-x'), 'Stop sounds'), clips.last && !clips.on && h('button.pad', { 'data-k': 'last', onclick: () => cropSheet(clips.last) }, icon('scissors'), 'Your last recording'), S.sounds.map(s => h('div.padbox', null, h('button.pad', { 'data-k': 's' + s.id, title: s.credit || '', onclick: () => say({ t: 'honk', sound: s.id }) }, h('i', null, s.emoji), s.name), (s.user === S.me.id || isAdmin()) && tap('x', 'Delete ' + s.name, async () => { if (await sure(`Delete ${s.name}?`, 'It disappears for everyone.', 'Delete')) attempt(() => api('DELETE', '/sounds/' + s.id)); }))), h('button.pad', { onclick: newSound }, icon('plus'), 'Add a sound'));
+const soundsView = () => h('div.pads', null, h('button.pad', { 'data-k': 'rec', class: clips.on ? 'taping' : '', onclick: () => clips.on ? endClip() : clipSheet() }, clips.on ? icon('square') : icon('circle'), clips.on ? 'Stop recording' : 'Record the call'), h('button.pad', { 'data-k': 'web', onclick: webSheet }, icon('globe'), 'Find sounds online'), h('button.pad', { 'data-k': 'hush', title: 'For everyone in the call', onclick: () => say({ t: 'hush' }) }, icon('volume-x'), 'Stop sounds'), clips.last && !clips.on && h('button.pad', { 'data-k': 'last', onclick: () => cropSheet(clips.last) }, icon('scissors'), 'Your last recording'), S.sounds.map(s => h('div.padbox', null, h('button.pad', { 'data-k': 's' + s.id, title: s.credit || '', onclick: () => say({ t: 'honk', sound: s.id }) }, h('i', null, s.emoji), s.name), (s.user === S.me.id || can('messages')) && tap('x', 'Delete ' + s.name, async () => { if (await sure(`Delete ${s.name}?`, 'It disappears for everyone.', 'Delete')) attempt(() => api('DELETE', '/sounds/' + s.id)); }))), h('button.pad', { onclick: newSound }, icon('plus'), 'Add a sound'));
 let lastSent = 0, sendLater;
 const gently = m => { clearTimeout(sendLater); const go = () => { lastSent = Date.now(); say(m); }, left = 130 - (Date.now() - lastSent); if (left <= 0) go(); else sendLater = setTimeout(go, left); };
 const lengthOf = p => p.bars ? `${p.bars} bar${p.bars > 1 ? 's' : ''}` : 'plays once';
@@ -594,7 +626,7 @@ function padSheet(id) {
   const p = loops.state?.pads.find(x => x.id === id); if (!p) return;
   const d = sheet(p.name, () => [h('p.hint', null, `Recorded by ${user(p.user).name}, ${lengthOf(p)}.`),
     h('form', { style: { display: 'grid', gap: '14px' }, onsubmit: e => { e.preventDefault(); const f = e.target; attempt(async () => { await api('POST', `/pads/${id}/keep`, { name: f.name.value, emoji: f.emoji.value }); toast('Saved to the soundboard'); d.close(); }); } }, h('h3', null, 'Keep it on the soundboard'), h('label', null, 'Name', h('input', { name: 'name', value: p.name, required: true, maxLength: 24 })), h('label', null, 'Emoji', h('input', { name: 'emoji', value: '🔁', required: true, maxLength: 16 })), h('button.btn.zing', null, 'Save')),
-    h('div.line', null, h('a.btn', { href: '/files/' + p.file, download: p.name + '.wav' }, icon('download'), 'Download'), (p.user === S.me.id || isAdmin()) && h('button.btn.stop', { onclick: () => attempt(async () => { await api('DELETE', '/pads/' + id); d.close(); }) }, icon('trash-2'), 'Delete'))]);
+    h('div.line', null, h('a.btn', { href: '/files/' + p.file, download: p.name + '.wav' }, icon('download'), 'Download'), (p.user === S.me.id || can('messages')) && h('button.btn.stop', { onclick: () => attempt(async () => { await api('DELETE', '/pads/' + id); d.close(); }) }, icon('trash-2'), 'Delete'))]);
 }
 const saveMix = () => attempt(async () => { const f = await loops.mixdown(); if (f) await download(f, `${S.place} mix.wav`); });
 const download = async (blob, name) => { name = name.replace(/[\\/:*?"<>|]/g, ''); if (phone) return phone.save(blob, name); const url = URL.createObjectURL(blob); h('a', { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 60_000); };
@@ -728,7 +760,7 @@ function drawMix() {
   if (turning !== rig.fade) rig.fade.value = m.x;
   const list = JSON.stringify([mix.tracks.map(t => [t.id, t.name, t.bpm, t.user]), m.a.track, m.b.track]); if (rig.list === list) return; rig.list = list;
   fill(rig.crate, mix.tracks.map(t => h('div.disc', null, h('span', null, h('b', null, t.name), h('small', null, `${spell(t.long)}${t.bpm ? `, ${t.bpm} bpm` : ''}, from ${t.user === S.me.id ? 'you' : user(t.user).name}`)), ...['a', 'b'].map(k => h('button.btn', { type: 'button', 'aria-label': `Put ${t.name} on deck ${k.toUpperCase()}`, 'aria-pressed': String(m[k].track === t.id), onclick: async () => { if (mix.going(k) && !await sure(`Deck ${k.toUpperCase()} is playing`, 'Everyone hears it stop if you swap the track now.', 'Swap it')) return; work({ do: 'load', k, track: t.id }); } }, k.toUpperCase())),
-    tap('pencil', `Beat of ${t.name}`, () => beatSheet(t)), (t.user === S.me.id || isAdmin()) && tap('trash-2', `Delete ${t.name}`, async () => { if (await sure(`Delete ${t.name}?`, 'It goes for everyone.', 'Delete')) attempt(() => api('DELETE', '/tracks/' + t.id)); }))), !mix.tracks.length && h('p.hint', null, 'Add some music, up to 10 minutes a track, then put one on each deck. Everyone in the call hears the mix, and anyone can work it.'));
+    tap('pencil', `Beat of ${t.name}`, () => beatSheet(t)), (t.user === S.me.id || can('messages')) && tap('trash-2', `Delete ${t.name}`, async () => { if (await sure(`Delete ${t.name}?`, 'It goes for everyone.', 'Delete')) attempt(() => api('DELETE', '/tracks/' + t.id)); }))), !mix.tracks.length && h('p.hint', null, 'Add some music, up to 10 minutes a track, then put one on each deck. Everyone in the call hears the mix, and anyone can work it.'));
 }
 function spin() {
   if (!rig?.el.isConnected || !mix.state) { if (rig?.el.isConnected) requestAnimationFrame(spin); return; }
@@ -754,7 +786,7 @@ function beatSheet(t) {
 
 // ---------- Sounds from online ----------
 function webSheet() {
-  if (!S.webSounds) return sheet('Sounds from online', d => isAdmin() ? [h('p', null, 'Search hundreds of thousands of short sounds on Freesound and play them to everyone. Nothing is stored here. It needs a free key from you, once, for everyone.'), h('button.btn.zing', { onclick: () => { d.close(); settings('place'); } }, 'Set it up')] : [h('p', null, 'Online sounds aren\'t set up here yet. An admin can turn them on under Settings, This place.')]);
+  if (!S.webSounds) return sheet('Sounds from online', d => can('place') ? [h('p', null, 'Search hundreds of thousands of short sounds on Freesound and play them to everyone. Nothing is stored here. It needs a free key from you, once, for everyone.'), h('button.btn.zing', { onclick: () => { d.close(); settings('place'); } }, 'Set it up')] : [h('p', null, 'Online sounds aren\'t set up here yet. An admin can turn them on under Settings, This place.')]);
   let page = 1, turn = 0, more = false, busy = false, later, own; const list = h('div.webs'), body = h('div.scroll', { onscroll: () => { if (more && !busy && body.scrollHeight - body.scrollTop - body.clientHeight < 400) load(true); } }, list);
   const q = h('input', { type: 'search', placeholder: 'Search Freesound', 'aria-label': 'Search Freesound', maxLength: 100, oninput: () => { clearTimeout(later); later = setTimeout(load, 350); } }), pick = t => h('button', { type: 'button', onclick: () => { q.value = t; load(); } }, t);
   const quiet = () => { own?.pause(); own = null; };
@@ -927,13 +959,15 @@ function profile(id) {
   const act = (what, body, note) => attempt(async () => { await api('POST', `/users/${id}/${what}`, body || {}); toast(note); d.close(); });
   const d = sheet(user(id).name, () => {
     const u = user(id), self = id === S.me.id;
-    return [h('div.line', null, face(u, 64), h('div.grow1', null, h('p', null, { owner: 'Owner', admin: 'Admin', member: 'Member' }[u.role]), u.banned ? h('p.hint', null, 'Banned') : h('div.devices', { 'data-devices': id }, ...deviceLines(id)))),
+    return [h('div.line', null, face(u, 64), h('div.grow1', null, h('p', null, { owner: 'Owner', admin: 'Admin', member: 'Member' }[u.role]), M.statusLine(u), u.banned ? h('p.hint', null, 'Banned') : h('div.devices', { 'data-devices': id }, deviceLines(id)))),
       self ? h('button.btn', { onclick: () => { d.close(); settings(); } }, 'Your settings') : !u.banned && h('button.btn.zing', { onclick: () => { d.close(); dm(id); } }, icon('message-square'), 'Private chat'),
       !self && h('label', null, 'Their volume in calls, for you', h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.volumes[id] ?? 1, oninput: e => call.volume(id, +e.target.value) })),
       !self && S.me.role === 'owner' && !u.banned && [h('h3', null, 'Role'), h('p.hint', null, 'Admins can invite people, change channels, delete messages, and kick or ban members. Only you can choose who is an admin.'),
         h('button.btn', { onclick: () => act('role', { role: u.role === 'admin' ? 'member' : 'admin' }, u.role === 'admin' ? `${u.name} is a member again` : `${u.name} is an admin now, and can invite people`) }, icon('shield'), u.role === 'admin' ? 'Make a member again' : 'Make an admin')],
-      !self && isAdmin() && outranks(u) && [h('h3', null, 'Manage'), h('div.line', null,
-        h('button.btn', { onclick: () => attempt(async () => { const { code } = await api('POST', `/users/${id}/reset`); d.close(); share('New password link', `Send this to ${u.name}. It works once, for a day, and lets them choose a new password.`, code); }) }, 'New password link'),
+      !self && u.role !== 'owner' && u.role !== 'admin' && !u.banned && S.me.role === 'owner' && M.allow(u),
+      !self && !u.banned && h('button.btn', { onclick: () => { d.close(); M.block(id); } }, icon('ban'), M.blocked(id) ? 'Unblock' : 'Block'),
+      !self && can('people') && outranks(u) && [h('h3', null, 'Manage'), h('div.line', null,
+        isAdmin() && h('button.btn', { onclick: () => attempt(async () => { const { code } = await api('POST', `/users/${id}/reset`); d.close(); share('New password link', `Send this to ${u.name}. It works once, for a day, and lets them choose a new password.`, code); }) }, 'New password link'),
         !u.banned && h('button.btn', { onclick: () => act('kick', null, `${u.name} was kicked out`) }, 'Kick'),
         u.banned ? h('button.btn', { onclick: () => act('unban', null, `${u.name} can come back`) }, 'Unban') : h('button.btn.stop', { onclick: async () => { if (await sure(`Ban ${u.name}?`, 'They are signed out and can\'t get back in. Their messages stay.', 'Ban')) act('ban', null, `${u.name} is banned`); } }, 'Ban')), h('p.hint', null, 'Kick signs them out everywhere, and they can sign in again. Ban keeps them out.')]].flat();
   });
@@ -1116,8 +1150,9 @@ async function settings(start) {
     const banned = [...S.users.values()].filter(u => u.banned);
     const pages = {
       you: ['You', 'user', () => [h('div.line', null, face(S.me, 64), h('button.btn', { onclick: () => pic.click() }, 'Change picture'), S.me.avatar && h('button.btn', { onclick: async () => { await me({ avatar: null }); setTimeout(d.redraw, 200); } }, 'Remove'), pic),
+        h('form', { style: { display: 'grid', gap: '8px' }, onsubmit: async e => { e.preventDefault(); const name = e.target.name.value.trim(); if (await me({ name })) toast(`You are ${name} now. Sign in with that name from now on.`); } }, h('label', null, 'Your name', h('div.line', { style: { 'margin-top': '6px' } }, h('input', { name: 'name', value: S.me.name, required: true, minLength: 2, maxLength: 24, autocomplete: 'username', autocapitalize: 'none', spellcheck: false, style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename'))), h('p.hint', null, 'Everyone sees it, and you sign in with it. Your password stays the same.')),
       !S.me.avatar && h('label', null, 'Your colour', h('input', { type: 'range', min: 0, max: 359, value: S.me.hue, oninput: e => d.querySelector('.face').style.setProperty('--hue', e.target.value), onchange: e => me({ hue: +e.target.value }) })),
-        h('h3', null, 'Password'), h('form', { style: { display: 'grid', gap: '12px' }, onsubmit: async e => { e.preventDefault(); const f = e.target; if (await me({ old: f.old.value, password: f.fresh.value })) { f.reset(); toast('Password changed. Your other devices were signed out.'); } } }, h('input', { type: 'text', autocomplete: 'username', value: S.me.name, hidden: true, readOnly: true }), h('label', null, 'Current password', h('input', { name: 'old', type: 'password', required: true, autocomplete: 'current-password' })), h('label', null, 'New password', h('input', { name: 'fresh', type: 'password', required: true, minLength: 10, autocomplete: 'new-password' })), h('button.btn', null, 'Change password')), h('h3', null, 'Leaving'), h('div.line', null, h('button.btn', { onclick: async () => { dead = true; if (call.state !== 'off') await call.leave(); await unpush(); await attempt(() => api('POST', '/logout')); servers.signedOut(); location.reload(); } }, 'Sign out'))]],
+        h('h3', null, 'Password'), h('form', { style: { display: 'grid', gap: '12px' }, onsubmit: async e => { e.preventDefault(); const f = e.target; if (await me({ old: f.old.value, password: f.fresh.value })) { f.reset(); toast('Password changed. Your other devices were signed out.'); } } }, h('input', { type: 'text', autocomplete: 'username', value: S.me.name, hidden: true, readOnly: true }), h('label', null, 'Current password', h('input', { name: 'old', type: 'password', required: true, autocomplete: 'current-password' })), h('label', null, 'New password', h('input', { name: 'fresh', type: 'password', required: true, minLength: 10, autocomplete: 'new-password' })), h('button.btn', null, 'Change password')), ...M.dataSetting(), h('h3', null, 'Leaving'), h('div.line', null, h('button.btn', { onclick: async () => { dead = true; if (call.state !== 'off') await call.leave(); await unpush(); await attempt(() => api('POST', '/logout')); servers.signedOut(); location.reload(); } }, 'Sign out'))]],
       look: ['Look', 'palette', () => [h('div.looks', null, [['auto', 'Match device', 'var(--raise)', 'var(--ink)'], ['dark', 'Dark', '#17181b', '#f1f1ee'], ['light', 'Light', '#f7efdd', '#29221a'], ['brown', 'Brown', '#2a1c15', '#f8ede2']].map(([k, t, bg, ink]) => h('button', { 'aria-pressed': String(look === k), style: { background: bg, color: ink }, onclick: () => { localStorage.setItem('look', k); window.setLook(); d.redraw(); drawDeck(); } }, t)))]],
       sound: ['Sound and video', 'mic', () => [picker('Microphone', 'audioinput', 'mic'),
       loops.test(devices.find(x => x.kind === 'audioinput' && x.deviceId === (call.prefs.mic || 'default'))?.label || '') && h('p.hint', { style: { color: 'var(--stop)' } }, 'This one may carry your computer\'s sound as well as your voice. Pick your headset by name instead.'),
@@ -1127,12 +1162,13 @@ async function settings(start) {
       h('label', null, 'Background noise', h('select', { onchange: e => { call.set('noise', e.target.value); d.redraw(); } }, [['strong', 'Remove as much as possible'], ['standard', 'Remove a little'], ['off', 'Leave it in, for music']].map(([v, t]) => h('option', { value: v, selected: (call.prefs.noise || 'strong') === v }, t))), h('span.hint', null, 'If others hear themselves when you are in a call, your microphone is picking up your speakers. Wear headphones.')),
       (call.prefs.noise || 'strong') !== 'off' && h('label', { style: { display: 'flex', 'align-items': 'center', gap: '10px' } }, h('input', { type: 'checkbox', checked: call.prefs.boost !== false, onchange: e => call.set('boost', e.target.checked) }), 'Turn my voice up when it\'s quiet (also turns up anything leaking in)'),
       !touch && h('label', null, 'Push to talk', h('div.line', null, h('button.btn', { style: { 'margin-top': '6px' }, onclick: e => nextKey(e.target, async k => { if (k) { call.prefs.pttCode = k.code; await call.set('ptt', /^(Key|Digit)/.test(k.code) ? k.code.slice(-1) : k.label.split(' + ').pop()); useKeys(); } d.redraw(); }) }, call.prefs.ptt ? `Hold ${call.prefs.ptt}` : 'Off. Click to choose a key'), call.prefs.ptt && h('button.btn', { style: { 'margin-top': '6px' }, onclick: async () => { await call.set('ptt', ''); useKeys(); d.redraw(); } }, 'Turn off')), h('span.hint', null, desktop ? 'Works everywhere, even in a game.' : 'Only works while this window is in front. Browsers don\'t allow more.'))]],
-      bell: ['Notifications', 'bell', () => [h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) { S.me.notify = e.target.value; d.redraw(); } } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), S.me.notify !== 'none' && noiseSetting('ding', () => d), noiseSetting('join', () => d), h('p.hint', null, 'Only for you, on this device, while {{app}} is open. Long sounds stop after five seconds.'), desktop ? null : phone ? [h('p.hint', null, phone.on ? 'Notifications are on for this phone.' : { BLOCKED: 'Notifications are off for this phone.', ACTION_REQUIRED: 'Notifications need Google Play services, and this phone doesn\'t have them.', SERVER: 'Couldn\'t tell the server where to send notifications. Open the app again to retry.' }[phone.why] || 'Couldn\'t turn on notifications. Check your internet, then try again.'), h('div.line', null, !phone.on && h('button.btn', { onclick: () => phone.tell('push', { key: S.pushKey, ask: true }) }, icon('bell'), 'Turn on'), h('button.btn', { onclick: () => phone.tell('bells') }, 'Sounds and more, in the phone\'s settings'))] : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.'), ...stillSetting(() => d)]],
+      bell: ['Notifications', 'bell', () => [h('label', null, 'Tell me about', h('select', { onchange: async e => { if (await me({ notify: e.target.value })) { S.me.notify = e.target.value; d.redraw(); } } }, [['all', 'Every message'], ['mentions', 'Private chats and when I\'m mentioned'], ['none', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: S.me.notify === v }, t)))), S.me.notify !== 'none' && noiseSetting('ding', () => d), noiseSetting('join', () => d), h('p.hint', null, 'Only for you, on this device, while {{app}} is open. Long sounds stop after five seconds.'), desktop ? null : phone ? [h('p.hint', null, phone.on ? 'Notifications are on for this phone.' : { BLOCKED: 'Notifications are off for this phone.', ACTION_REQUIRED: 'Notifications need Google Play services, and this phone doesn\'t have them.', SERVER: 'Couldn\'t tell the server where to send notifications. Open the app again to retry.' }[phone.why] || 'Couldn\'t turn on notifications. Check your internet, then try again.'), h('div.line', null, !phone.on && h('button.btn', { onclick: () => phone.tell('push', { key: S.pushKey, ask: true }) }, icon('bell'), 'Turn on'), h('button.btn', { onclick: () => phone.tell('bells') }, 'Sounds and more, in the phone\'s settings'))] : pushOn() ? h('p.hint', null, 'Notifications are on for this device.') : canPush() ? h('button.btn', { onclick: async () => { await askPush(); d.redraw(); } }, icon('bell'), 'Turn on for this device') : h('p.hint', null, isIos && !installed() ? 'On an iPhone or iPad, install the app first, then turn these on.' : 'This browser can\'t show notifications here.'), M.quietSetting(() => d), h('h3', null, 'Read receipts'), M.receiptSetting(() => d), ...stillSetting(() => d)]],
       app: [desktop ? 'Windows app' : phone ? 'Android app' : isIos ? 'App' : 'Apps', 'download', () => [!installed() && [h('button.btn', { onclick: () => install() }, icon('download'), 'Install {{app}}')], windowsApp(), ...desktopSettings(() => d), androidApp(), h('p.hint', null, `{{app}} ${S.version}`)]],
       ...((S.me.role === 'owner' || servers.list.length > 1) && { servers: ['Servers', 'server', () => serversPage()] }),
-      ...(isAdmin() && { place: ['This place', 'house', () => [h('h3', null, 'Name'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), h('h3', null, 'GIFs and stickers'), h('p.hint', null, 'These come from KLIPY. To get a free key: sign up at ', h('a', { href: 'https://partner.klipy.com', target: '_blank', rel: 'noopener noreferrer' }, 'partner.klipy.com'), ', add a platform under API Keys, and paste its key here. A new key allows 100 requests an hour. Ask for Production there to lift that.'),
+      ...(can('people') && { watch: ['Reports', 'flag', () => M.watchPage(() => d)] }),
+      ...(can('place') && { place: ['This place', 'house', () => [h('h3', null, 'Name'), h('form', { class: 'line', onsubmit: e => { e.preventDefault(); attempt(async () => { await api('PATCH', '/place', { name: e.target.name.value }); toast('Saved'); }); } }, h('input', { name: 'name', value: S.place, maxLength: 40, required: true, 'aria-label': 'Name of this place', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Rename')), h('h3', null, 'GIFs and stickers'), h('p.hint', null, 'These come from KLIPY. To get a free key: sign up at ', h('a', { href: 'https://partner.klipy.com', target: '_blank', rel: 'noopener noreferrer' }, 'partner.klipy.com'), ', add a platform under API Keys, and paste its key here. A new key allows 100 requests an hour. Ask for Production there to lift that.'),
         h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const key = e.target.key.value.trim(); attempt(async () => { await api('PATCH', '/place', { gifKey: key }); toast(key ? 'Saved. Try the GIF button.' : 'GIFs are off'); }); } }, h('input', { name: 'key', value: S.gifKey, maxLength: 200, placeholder: 'KLIPY key', autocomplete: 'off', spellcheck: false, 'aria-label': 'KLIPY key', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Save')), h('h3', null, 'Online sounds'), h('p.hint', null, 'These come from Freesound. To get a free key: make an account, fill in the form at ', h('a', { href: 'https://freesound.org/apiv2/apply', target: '_blank', rel: 'noopener noreferrer' }, 'freesound.org/apiv2/apply'), ', and paste the long code from the "Client secret/Api key" column here. It is for non-commercial use, and allows 2,000 searches a day. The key stays on the server.'),
-        h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const f = e.target, key = f.sounds.value.trim(); attempt(async () => { await api('PATCH', '/place', { soundKey: key }); f.sounds.value = ''; f.sounds.placeholder = key ? 'A key is set. Paste another to replace it.' : 'Freesound key'; toast(key ? 'It works. Try Find sounds online.' : 'Online sounds are off'); }); } }, h('input', { name: 'sounds', maxLength: 200, placeholder: S.webSounds ? 'A key is set. Paste another to replace it.' : 'Freesound key', autocomplete: 'off', spellcheck: false, 'aria-label': 'Freesound key', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Save')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]]] }),
+        h('form', { class: 'line', onsubmit: e => { e.preventDefault(); const f = e.target, key = f.sounds.value.trim(); attempt(async () => { await api('PATCH', '/place', { soundKey: key }); f.sounds.value = ''; f.sounds.placeholder = key ? 'A key is set. Paste another to replace it.' : 'Freesound key'; toast(key ? 'It works. Try Find sounds online.' : 'Online sounds are off'); }); } }, h('input', { name: 'sounds', maxLength: 200, placeholder: S.webSounds ? 'A key is set. Paste another to replace it.' : 'Freesound key', autocomplete: 'off', spellcheck: false, 'aria-label': 'Freesound key', style: { flex: '1', width: 'auto' } }), h('button.btn', null, 'Save')), h('h3', null, 'Link previews'), h('label.tickbox', null, h('input', { type: 'checkbox', checked: S.previews !== false, onchange: e => attempt(() => api('PATCH', '/place', { previews: e.target.checked })) }), h('span', null, 'Show a title and a picture under links. This server looks at the page, so the site sees the server\'s address, not yours')), banned.length > 0 && [h('p.hint', null, 'Banned'), ...banned.map(u => h('button.person', { onclick: () => { d.close(); profile(u.id); } }, face(u, 34), h('span', null, u.name)))]]] }),
     };
     if (page !== 'sound' && ears) stopTest();
     return [h('nav.tabs', { role: 'tablist' }, Object.entries(pages).map(([k, [name, i]]) => h('button', { role: 'tab', 'aria-selected': String(page === k), onclick: () => { page = k; d.redraw(); d.querySelector('.tabs [aria-selected=true]')?.focus(); } }, icon(i), name))), h('div.page', { role: 'tabpanel' }, pages[page][2]().flat(3).filter(x => x != null && x !== false))];
@@ -1158,9 +1194,10 @@ const ways = (own, web, stay) => [
 function appSteps(address) {
   const windows = ownApp() === 'Windows', joining = /#join=/.test(address);
   const link = h('a.btn.zing', { href: 'https://github.com/jezzabronz/shittalk/releases', target: '_blank', rel: 'noopener noreferrer' }, icon('download'), `Download for ${ownApp()}`);
-  api('GET', windows ? '/windows-app' : '/android-app').then(a => { link.href = a.url; link.append(` (${Math.max(1, Math.round(a.size / 1e6))} MB)`); }, () => { /* the link still leads to the releases */ });
+  api('GET', windows ? '/windows-app' : '/android-app').then(a => { link.href = a.url; link.append(` (${Math.max(1, Math.round(a.size / 1e6))} MB)`); which.prepend(`Version ${a.version}. `); }, () => { /* the link still leads to the releases */ });
+  const which = h('p.hint', null, h('a', { href: 'https://github.com/jezzabronz/shittalk/releases', target: '_blank', rel: 'noopener noreferrer' }, 'All versions on GitHub'));
   const copy = h('button.btn', { type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(address); toast('Copied'); } catch { toast('Select the link and copy it'); } } }, icon('link'), joining ? 'Copy your invite link' : 'Copy the address');
-  return [link, h('ol.steps', null, [windows ? 'Open the download. Windows warns about an unknown publisher: choose More info, then Run anyway.' : 'Open the download. Android asks whether your browser may install apps: allow it.',
+  return [link, which, h('ol.steps', null, [windows ? 'Open the download. Windows warns about an unknown publisher: choose More info, then Run anyway.' : 'Open the download. Android asks whether your browser may install apps: allow it.',
     joining ? 'The app asks for an address. Paste your invite link there.' : 'The app asks for an address. Paste the one below.', joining ? 'Pick your name and password in the app.' : 'Sign in with the same name and password.'].map(s => h('li', null, s))),
   h('input', { value: address, readOnly: true, 'aria-label': joining ? 'Your invite link' : 'The address', onfocus: e => e.target.select() }), copy];
 }

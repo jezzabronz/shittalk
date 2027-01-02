@@ -3,7 +3,7 @@ RUN apk add --no-cache openssl
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
-COPY server.js db.js auth.js cluster.js LICENSE* THIRD_PARTY* ./
+COPY server.js db.js auth.js cluster.js social.js preview.js zip.js LICENSE* THIRD_PARTY* ./
 COPY public ./public
 COPY sounds ./sounds
 COPY licences ./licences

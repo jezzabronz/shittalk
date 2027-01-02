@@ -17,6 +17,8 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS channels (
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, pos INTEGER NOT NULL DEFAULT 0,
       a INTEGER REFERENCES users ON DELETE CASCADE, b INTEGER REFERENCES users ON DELETE CASCADE, UNIQUE (a, b));
+    CREATE TABLE IF NOT EXISTS members (   -- who is in a private chat of more than two. Those of two use a and b
+      channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, PRIMARY KEY (channel, user));
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE,
       user INTEGER NOT NULL REFERENCES users, text TEXT NOT NULL, reply INTEGER, at INTEGER NOT NULL, edited INTEGER);
@@ -47,10 +49,31 @@ export function openDb(path) {
       volume REAL NOT NULL DEFAULT 0.8, live INTEGER NOT NULL DEFAULT 0, at REAL NOT NULL DEFAULT 0, UNIQUE (channel, slot));
     CREATE TABLE IF NOT EXISTS slaves (   -- servers that keep a copy and can take over, in order
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, url TEXT, pos INTEGER NOT NULL, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS votes (   -- for polls, and for who comes to an event: 0 yes, 1 maybe, 2 no
+      message INTEGER NOT NULL REFERENCES messages ON DELETE CASCADE, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, choice INTEGER NOT NULL, PRIMARY KEY (message, user, choice));
+    CREATE TABLE IF NOT EXISTS mutes (
+      user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE, level TEXT NOT NULL, until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user, channel));
+    CREATE TABLE IF NOT EXISTS blocks (
+      user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, other INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, PRIMARY KEY (user, other));
+    CREATE TABLE IF NOT EXISTS hooks (   -- addresses where other programs can post
+      id TEXT PRIMARY KEY, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE, name TEXT NOT NULL, hash TEXT NOT NULL, by INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, created INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS reports (   -- with a copy of the words, because the message may be gone by the time somebody looks
+      id TEXT PRIMARY KEY, message INTEGER NOT NULL, channel INTEGER NOT NULL, about INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, by INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+      text TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS log (id TEXT PRIMARY KEY, at INTEGER NOT NULL, who INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, what TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS emojis (   -- emoji and stickers of our own
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, file TEXT NOT NULL REFERENCES files, user INTEGER NOT NULL REFERENCES users, sticker INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS push (
       endpoint TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, keys TEXT NOT NULL);
   `);
-  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'gif')) db.exec('ALTER TABLE messages ADD COLUMN gif TEXT');
+  const LATER = {   // columns that came after the first version
+    messages: ['gif TEXT', 'pinned INTEGER', 'thread INTEGER', 'card TEXT', 'remind INTEGER', 'expires INTEGER', 'preview TEXT', 'hook TEXT'],
+    users: ["can TEXT NOT NULL DEFAULT ''", 'status TEXT', 'dnd INTEGER NOT NULL DEFAULT 0', 'quiet TEXT', 'receipts INTEGER NOT NULL DEFAULT 1'],
+    channels: ['private INTEGER NOT NULL DEFAULT 0', 'expire INTEGER NOT NULL DEFAULT 0'],
+  };
+  for (const [t, cols] of Object.entries(LATER)) { const has = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name); for (const c of cols) if (!has.includes(c.split(' ')[0])) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); }
+  db.exec(`CREATE INDEX IF NOT EXISTS messages_thread ON messages (thread) WHERE thread IS NOT NULL; CREATE INDEX IF NOT EXISTS messages_expires ON messages (expires) WHERE expires IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS messages_remind ON messages (remind) WHERE remind IS NOT NULL;`);
   db.function('low', { deterministic: true }, s => s == null ? '' : String(s).toLowerCase());   // SQLite's own only knows English letters
   const cache = new Map();
   const q = sql => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);

@@ -10,6 +10,7 @@ import * as webpush from 'web-push';
 import { openDb } from './db.js';
 import { token, hash, sign, same, hashPassword, checkPassword, limiter, livekitToken } from './auth.js';
 import { makeCluster } from './cluster.js';
+import { makeSocial } from './social.js';
 
 export const APP = 'Sh!tTalk';
 const VERSION = process.env.APP_VERSION || 'dev';
@@ -73,14 +74,17 @@ const str = (v, max, what, min = 1) => {
 };
 const int = v => { const n = Number(v); return Number.isSafeInteger(n) && n > 0 ? n : no(400, 'That is not a valid number'); };
 const RANK = { member: 0, admin: 1, owner: 2 };
-const admin = u => RANK[u.role] >= 1 || no(403, 'Only an admin can do that');
-const above = (me, them) => RANK[me.role] > RANK[them.role] || no(403, 'You can\'t do that to them');
+/** Admins may do everything, and the owner can let a member do some of it: invite, channels, messages, people or place. */
+const can = (u, what) => RANK[u.role] >= 1 || (u.can || '').split(',').includes(what);
+const may = (u, what) => can(u, what) || no(403, 'Only an admin can do that');
+const power = u => RANK[u.role] + (can(u, 'people') ? .5 : 0);
+const above = (me, them) => power(me) > power(them) || no(403, 'You can\'t do that to them');
 const cleanName = v => {
   const n = str(v, 24, 'The name', 2);
   return /^[\p{L}\p{N}_.-]+$/u.test(n) ? n : no(400, 'Use letters, numbers, dots, dashes and underscores, without spaces');
 };
 const password = v => typeof v === 'string' && v.length >= 10 && v.length <= 200 ? v : no(400, 'Use a password of at least 10 characters');
-const emoji = v => { const e = str(v, 16, 'The emoji'); return /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e.replace('ℹ', '')) ? e : no(400, 'That is not an emoji'); };
+const emoji = v => { const e = str(v, 26, 'The emoji'); if (social.isEmoji(e)) return e; return e.length <= 16 && /\p{Extended_Pictographic}|\p{Regional_Indicator}|[0-9#*]\uFE0F?\u20E3/u.test(e) && !/[\p{L}<>&]/u.test(e.replace('ℹ', '')) ? e : no(400, 'That is not an emoji'); };
 
 const guesses = limiter(8, 10 * 60_000), perName = limiter(60, 10 * 60_000), perPlace = limiter(60, 10 * 60_000), joins = limiter(60, 10 * 60_000), posts = limiter(12, 8_000), honks = limiter(6, 5_000), typers = limiter(20, 10_000), mixes = limiter(60, 5_000), searches = limiter(40, 10_000), notes = limiter(800, 5_000), noteEnds = limiter(1600, 5_000), turns = limiter(150, 5_000), uploads = limiter(40, 10 * 60_000);
 
@@ -92,13 +96,19 @@ function address(req) {
 const isSecure = req => !!req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https';
 
 // ---------- What people are shown ----------
-const userView = u => ({ id: u.id, name: u.name, role: u.role, hue: u.hue, avatar: u.avatar, banned: !!u.banned });
+const userView = u => ({ id: u.id, name: u.name, role: u.role, hue: u.hue, avatar: u.avatar, banned: !!u.banned, ...social.view(u) });
 const users = () => db.all('SELECT * FROM users ORDER BY name COLLATE NOCASE').map(userView);
 const channel = id => db.get('SELECT * FROM channels WHERE id = ?', int(id));
-const mayEnter = (u, c) => !!c && (c.kind !== 'dm' || c.a === u.id || c.b === u.id);
+/** A private chat is between two people, or a group: that has nobody in a and b, but a list of its own. */
+const isGroup = c => c.kind === 'dm' && c.a == null;
+const peopleIn = c => isGroup(c) ? db.all('SELECT user FROM members WHERE channel = ? ORDER BY rowid', c.id).map(x => x.user) : [c.a, c.b];
+/** A private channel is for the people on its list, and the owner, so that none can get lost. */
+const mayEnter = (u, c) => !!c && (c.kind !== 'dm' ? !c.private || u.role === 'owner' || !!db.get('SELECT 1 FROM members WHERE channel = ? AND user = ?', c.id, u.id) : c.a === u.id || c.b === u.id || isGroup(c) && !!db.get('SELECT 1 FROM members WHERE channel = ? AND user = ?', c.id, u.id));
 const enter = (u, id) => { const c = channel(id); return mayEnter(u, c) ? c : no(404, 'That channel doesn\'t exist'); };
-const channelView = c => ({ id: c.id, name: c.name, kind: c.kind, pos: c.pos, ...(c.kind === 'dm' && { with: [c.a, c.b] }) });
-const channelsFor = u => db.all(`SELECT * FROM channels WHERE kind != 'dm' OR a = ? OR b = ? ORDER BY pos, id`, u.id, u.id).map(channelView);
+/** The same in SQL: c is a channel, and ?1 the person. */
+const SEES = "(c.kind != 'dm' AND (c.private = 0 OR (SELECT role FROM users WHERE id = ?1) = 'owner') OR c.a = ?1 OR c.b = ?1 OR c.id IN (SELECT channel FROM members WHERE user = ?1))";
+const channelView = c => ({ id: c.id, name: c.name, kind: c.kind, pos: c.pos, ...(c.expire && { expire: c.expire }), ...(c.private && { private: true, people: db.all('SELECT user FROM members WHERE channel = ?', c.id).map(x => x.user) }), ...(c.kind === 'dm' && { with: peopleIn(c), group: isGroup(c) }) });
+const channelsFor = u => db.all(`SELECT c.* FROM channels c WHERE ${SEES} ORDER BY c.pos, c.id`, u.id).map(channelView);
 // Sounds that stay online have negative numbers.
 const sounds = () => [...db.all('SELECT id, name, emoji, file, user FROM sounds'), ...db.all('SELECT -id id, name, emoji, url, credit, user FROM links')].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
 
@@ -110,7 +120,7 @@ function messageViews(rows) {
     return {
       id: m.id, channel: m.channel, user: m.user, text: m.text, at: m.at, edited: m.edited, reactions, gif: m.gif ? JSON.parse(m.gif) : null,
       reply: m.reply ? (r ? { id: r.id, user: r.user, text: r.text.slice(0, 140) || (r.gif ? 'GIF' : '') } : { id: 0 }) : null,
-      files: db.all('SELECT id, name, type, size FROM files WHERE message = ? ORDER BY rowid', m.id),
+      files: db.all("SELECT id, name, type, size FROM files WHERE message = ? AND used IS NOT 'preview' ORDER BY rowid", m.id), ...social.more(m),
     };
   });
 }
@@ -120,7 +130,7 @@ function unread(u) {
   const out = {};
   for (const r of db.all(`SELECT c.id, COUNT(m.id) n FROM channels c JOIN messages m ON m.channel = c.id
       LEFT JOIN reads r ON r.channel = c.id AND r.user = ?1
-      WHERE (c.kind != 'dm' OR c.a = ?1 OR c.b = ?1) AND m.user != ?1 AND m.id > COALESCE(r.last, 0) AND m.at > ?2 GROUP BY c.id`, u.id, u.created)) out[r.id] = r.n;
+      WHERE ${SEES} AND m.thread IS NULL AND (m.user != ?1 OR m.hook IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user = ?1 AND b.other = m.user AND m.hook IS NULL) AND m.id > COALESCE(r.last, 0) AND m.at > ?2 GROUP BY c.id`, u.id, u.created)) out[r.id] = r.n;
   return out;
 }
 
@@ -142,7 +152,7 @@ function devices() {
     for (const c of [...conns].filter(c => c.user.id === id).sort(fresher)) { const d = own.get(c.session); if (d) d.push(c); else own.set(c.session, [c]); }
     all[id] = [...own.values()].map(([c, ...more]) => ({
       name: c.device, app: c.app, phone: c.phone, state: left(c) ? 'away' : c.phone && !c.visible ? 'behind' : 'active',
-      call: [c, ...more].some(x => x.voice && channel(x.voice.channel)?.kind === 'voice'),
+      call: [c, ...more].some(x => x.voice && (k => k?.kind === 'voice' && !k.private)(channel(x.voice.channel))),
     }));
   }
   return all;
@@ -194,12 +204,12 @@ async function push(user, note, seconds = DAY / 1000) {
   }
 }
 const mentions = (text, name) => text.toLowerCase().split(/[^\p{L}\p{N}_.@-]+/u).some(w => [`@${name.toLowerCase()}`, '@everyone'].includes(w.replace(/[.-]+$/, '')));
-function notify(c, from, text, filesCount, gif) {
+function notify(c, from, text, filesCount, gif, { only, as } = {}) {
   const looking = new Set([...conns].filter(x => x.visible).map(x => x.user.id));
-  for (const u of db.all('SELECT * FROM users WHERE banned = 0 AND id != ?', from.id)) {
-    if (!mayEnter(u, c) || looking.has(u.id) || u.notify === 'none') continue;
-    if (u.notify === 'mentions' && c.kind !== 'dm' && !mentions(text, u.name)) continue;
-    push(u.id, { title: c.kind === 'dm' ? from.name : `${from.name} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id, from: from.name, face: from.avatar || '', hue: from.hue, ...(c.kind !== 'dm' && { room: c.name }) });
+  const from_ = as || from.name; for (const u of db.all('SELECT * FROM users WHERE banned = 0 AND id != ?', as ? 0 : from.id)) {
+    const named = mentions(text, u.name); if (!mayEnter(u, c) || looking.has(u.id) || u.notify === 'none' || only && !only.includes(u.id) && !named || social.hushed(u, c, as ? null : from.id, named)) continue;
+    if (u.notify === 'mentions' && c.kind !== 'dm' && !named) continue;
+    push(u.id, { title: isGroup(c) ? `${from_} in ${c.name || 'a group'}` : c.kind === 'dm' ? from_ : `${from_} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id, from: from_, face: as ? '' : from.avatar || '', hue: from.hue, ...(c.kind !== 'dm' && { room: c.name }) });
   }
 }
 
@@ -297,6 +307,11 @@ on('POST', '/api/handoff', ({ req, me, body }) => {
 const place = () => db.setting('place') || APP;
 on('PATCH', '/api/me', async ({ me, body }) => {
   if (body.notify !== undefined) db.run('UPDATE users SET notify = ? WHERE id = ?', ['all', 'mentions', 'none'].includes(body.notify) ? body.notify : no(400, 'Unknown setting'), me.id);
+  if (body.name !== undefined) {
+    const name = cleanName(body.name); if (name.toLowerCase() === 'everyone' || db.get('SELECT 1 FROM users WHERE name = ? AND id != ?', name, me.id)) no(409, 'That name is taken');
+    db.run('UPDATE users SET name = ? WHERE id = ?', name, me.id); refresh(me.id);
+  }
+  social.change(me, body);
   if (body.hue !== undefined) db.run('UPDATE users SET hue = ? WHERE id = ?', Math.abs(Math.trunc(+body.hue || 0)) % 360, me.id);
   if (body.avatar !== undefined) {
     if (body.avatar !== null) own(me, body.avatar, 'avatar', /^image\//, MAX_FACE);
@@ -314,12 +329,13 @@ on('PATCH', '/api/me', async ({ me, body }) => {
   return { ok: true };
 });
 on('PATCH', '/api/place', async ({ me, body }) => {
-  admin(me);
+  may(me, 'place'); const changed = ['name', 'gifKey', 'soundKey', 'previews'].filter(k => body[k] !== undefined).map(k => ({ name: 'the name', gifKey: 'the GIF key', soundKey: 'the sound key', previews: 'link previews' })[k]);
   const save = (k, v) => db.run('INSERT INTO settings VALUES (?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', k, v);
   if (body.name !== undefined) { const name = str(body.name, 40, 'The name'); save('place', name); tell({ t: 'place', name }); }
   if (body.gifKey !== undefined) { const key = str(body.gifKey, 200, 'The key', 0); if (!/^[\w-]*$/.test(key)) no(400, 'That doesn\'t look like a key'); save('gif_key', key); tell({ t: 'gifs', key }); }
   if (body.soundKey !== undefined) { const key = str(body.soundKey, 200, 'The key', 0); if (!/^\w*$/.test(key)) no(400, 'That doesn\'t look like a key'); found.clear(); if (key) await searchSounds(key, 'horn', 1); save('sound_key', key); tell({ t: 'web', on: !!key }); }
-  return { ok: true };
+  if (body.previews !== undefined) { save('previews', body.previews ? '1' : '0'); tell({ t: 'previews', on: !!body.previews }); }
+  if (changed.length) social.log(me, `changed ${changed.join(' and ')} of this place`); return { ok: true };
 });
 
 // Invites and members
@@ -328,29 +344,36 @@ const newInvite = (by, uses, days, extra = {}) => {
   db.run('INSERT INTO invites (code, by, uses, expires, reset, setup) VALUES (?, ?, ?, ?, ?, ?)', code, by, uses, Date.now() + days * DAY, extra.reset ?? null, extra.setup ? 1 : 0);
   return code;
 };
-on('GET', '/api/invites', ({ me }) => { admin(me); return { invites: db.all('SELECT code, by, uses, expires FROM invites WHERE uses > 0 AND expires > ? AND reset IS NULL AND setup = 0 ORDER BY expires', Date.now()) }; });
-on('POST', '/api/invites', ({ me, body }) => { admin(me); return { code: newInvite(me.id, Math.min(100, int(body.uses ?? 1)), Math.min(30, int(body.days ?? 7))) }; });
-on('DELETE', '/api/invites/:code', ({ me, args }) => { admin(me); db.run('DELETE FROM invites WHERE code = ? AND reset IS NULL AND setup = 0', args[0]); return { ok: true }; });
+on('GET', '/api/invites', ({ me }) => { may(me, 'invite'); return { invites: db.all('SELECT code, by, uses, expires FROM invites WHERE uses > 0 AND expires > ? AND reset IS NULL AND setup = 0 ORDER BY expires', Date.now()) }; });
+on('POST', '/api/invites', ({ me, body }) => { may(me, 'invite'); const uses = Math.min(100, int(body.uses ?? 1)), days = Math.min(30, int(body.days ?? 7)), code = newInvite(me.id, uses, days); social.log(me, `made an invite link for ${uses}, good for ${days} ${days === 1 ? 'day' : 'days'}`); return { code }; });
+on('DELETE', '/api/invites/:code', ({ me, args }) => { may(me, 'invite'); social.log(me, 'cancelled an invite link'); db.run('DELETE FROM invites WHERE code = ? AND reset IS NULL AND setup = 0', args[0]); return { ok: true }; });
 const member = id => db.get('SELECT * FROM users WHERE id = ?', int(id)) || no(404, 'No such person');
 on('POST', '/api/users/:id/:what', ({ me, args: [id, what], body }) => {
-  admin(me);
+  may(me, 'people');
   const them = member(id);
   above(me, them);
+  if (what === 'reset' && RANK[me.role] < 1) no(403, 'Only an admin can do that');
+  const DID = { reset: 'made a new password link for', kick: 'kicked', ban: 'banned', unban: 'unbanned' }; if (DID[what]) social.log(me, `${DID[what]} ${them.name}`);
   if (what === 'reset') return { code: newInvite(me.id, 1, 1, { reset: them.id }) };
   if (what === 'kick') throwOut(them.id, 'You were kicked out. You can sign in again.');
   else if (what === 'ban') {
     db.run('UPDATE users SET banned = 1 WHERE id = ?', them.id);
-    db.run('DELETE FROM invites WHERE by = ? OR reset = ?', them.id, them.id);
+    db.run('DELETE FROM invites WHERE by = ? OR reset = ?', them.id, them.id); db.run('DELETE FROM hooks WHERE by = ?', them.id);
     throwOut(them.id, 'You have been banned.');
   } else if (what === 'unban') db.run('UPDATE users SET banned = 0 WHERE id = ?', them.id);
   else if (what === 'role') {
     if (me.role !== 'owner') no(403, 'Only the owner can do that');
-    db.run('UPDATE users SET role = ? WHERE id = ?', body.role === 'admin' ? 'admin' : 'member', them.id);
-    refresh(them.id);
+    db.run('UPDATE users SET role = ? WHERE id = ?', body.role === 'admin' ? 'admin' : 'member', them.id); social.log(me, body.role === 'admin' ? `made ${them.name} an admin` : `made ${them.name} a member`);
+    refresh(them.id); tellReady(them.id);
+  } else if (what === 'can') {
+    if (me.role !== 'owner') no(403, 'Only the owner can do that');
+    social.setCan(me, them, body.can); refresh(them.id); tellReady(them.id);
   } else no(404, 'Not found');
   tellUsers();
   return { ok: true };
 });
+/** After somebody may do more or less, they are told how many reports are waiting. */
+const tellReady = id => { for (const c of conns) if (c.user.id === id) send(c, { t: 'reports', n: social.reports(c.user) }); };
 const refresh = id => { const u = db.get('SELECT * FROM users WHERE id = ?', id); for (const c of conns) if (c.user.id === id) c.user = u; };
 
 // Servers: the master and its slaves
@@ -373,26 +396,40 @@ const web = u => { try { return new URL(u).protocol === 'https:' || PLAIN; } cat
 // Channels
 const channelName = v => str(v, 32, 'The channel name').replace(/\s+/g, ' ');
 on('POST', '/api/channels', ({ me, body }) => {
-  admin(me);
+  may(me, 'channels');
   const kind = body.kind === 'voice' ? 'voice' : 'text';
   const name = channelName(body.name);
   if (db.get("SELECT COUNT(*) n FROM channels WHERE kind != 'dm'").n >= 100) no(400, 'That is enough channels');
   const id = Number(db.run("INSERT INTO channels (id, name, kind, pos) SELECT ?, ?, ?, COALESCE(MAX(pos), 0) + 1 FROM channels WHERE kind != 'dm'", db.nextId('channels'), name, kind).lastInsertRowid);
-  tellChannels();
+  if (body.private) setPeople(id, me, true, body.people); social.log(me, `made the ${body.private ? 'private ' : ''}channel ${name}`); tellChannels();
   return { id };
 });
+/** Who can see a channel. Whoever chooses can't lock themselves out, and anyone left out is taken out of its call. */
+function setPeople(id, me, closed, list) {
+  const ids = [...new Set([me.id, ...(Array.isArray(list) ? list : []).slice(0, 500).map(int)])]; ids.forEach(member);
+  db.tx(() => { db.run('UPDATE channels SET private = ? WHERE id = ?', closed ? 1 : 0, id); db.run('DELETE FROM members WHERE channel = ?', id); if (closed) for (const u of ids) db.run('INSERT INTO members (channel, user) VALUES (?, ?)', id, u); });
+  const c = channel(id); for (const x of conns) if (x.voice?.channel === id && !mayEnter(x.user, c)) hangUp(x);
+}
+function hangUp(x) { const id = x.voice.channel; x.voice = null; send(x, { t: 'moved' }); livekit('RemoveParticipant', room(id), { identity: String(x.user.id) }).catch(e => console.error('could not end their call:', e.message)); }
 on('PATCH', '/api/channels/:id', ({ me, args, body }) => {
-  admin(me);
+  may(me, 'channels');
   const c = enter(me, args[0]);
   if (c.kind === 'dm') no(400, 'Private chats have no name');
-  db.run('UPDATE channels SET name = ? WHERE id = ?', channelName(body.name), c.id);
-  tellChannels();
+  if (body.name !== undefined) { const name = channelName(body.name); if (name !== c.name) { db.run('UPDATE channels SET name = ? WHERE id = ?', name, c.id); social.log(me, `renamed the channel ${c.name} to ${name}`); } }
+  if (body.private !== undefined) { setPeople(c.id, me, !!body.private, body.people); social.log(me, `${body.private ? 'chose who can see' : 'opened to everyone'} the channel ${c.name}`); }
+  tellChannels(); tellVoices();
   return { ok: true };
 });
 on('DELETE', '/api/channels/:id', ({ me, args }) => {
-  admin(me);
+  may(me, 'channels');
   const c = enter(me, args[0]);
   if (c.kind === 'dm') no(400, 'Private chats can\'t be deleted');
+  social.log(me, `deleted the channel ${c.name}`);
+  wipe(c);
+  return { ok: true };
+});
+/** Takes a channel or a group away, with everything in it. */
+function wipe(c) {
   const files = db.all('SELECT f.id FROM files f JOIN messages m ON m.id = f.message WHERE m.channel = ?', c.id);
   clearPads(c.id); const music = db.all('SELECT file FROM tracks WHERE channel = ?', c.id); db.run('DELETE FROM tracks WHERE channel = ?', c.id); music.forEach(t => forget(t.file)); mixing.delete(c.id);
   files.forEach(f => forget(f.id));
@@ -400,8 +437,7 @@ on('DELETE', '/api/channels/:id', ({ me, args }) => {
   for (const x of conns) if (x.voice?.channel === c.id) x.voice = null;
   livekit('DeleteRoom', room(c.id), {}).catch(() => {});
   tellChannels(); tellVoices();
-  return { ok: true };
-});
+}
 on('POST', '/api/dm', ({ me, body }) => {
   const them = member(body.user);
   if (them.id === me.id) no(400, 'That\'s you');
@@ -412,17 +448,43 @@ on('POST', '/api/dm', ({ me, body }) => {
   return { id: c.id };
 });
 
+// Groups: private chats of more than two. Everybody in one can rename it and bring others in, and only leave by themselves.
+const GROUP = 25;
+const group = (me, id) => { const c = enter(me, id); return isGroup(c) ? c : no(400, 'That is not a group'); };
+const guests = (me, list) => { const ids = [...new Set((Array.isArray(list) ? list : []).slice(0, 100).map(int))].filter(id => id !== me.id); for (const id of ids) if (member(id).banned) no(400, 'They are no longer here'); return ids.length ? ids : no(400, 'Choose who should be in it'); };
+const groupName = v => str(v ?? '', 32, 'The name', 0);
+on('POST', '/api/groups', ({ me, body }) => {
+  const ids = guests(me, body.users), name = groupName(body.name); if (ids.length < 2) no(400, 'A group needs at least two others');
+  if (ids.length >= GROUP) no(400, `A group can have ${GROUP} people at most`);
+  if (db.get('SELECT COUNT(*) n FROM members WHERE user = ?', me.id).n >= 100) no(400, 'You are in enough groups');
+  const id = db.tx(() => { const id = db.nextId('channels'); db.run("INSERT INTO channels (id, name, kind) VALUES (?, ?, 'dm')", id, name); for (const u of [me.id, ...ids]) db.run('INSERT INTO members (channel, user) VALUES (?, ?)', id, u); return id; });
+  tellChannels(); return { id };
+});
+on('POST', '/api/groups/:id/people', ({ me, args, body }) => {
+  const c = group(me, args[0]), now = peopleIn(c), ids = guests(me, body.users).filter(id => !now.includes(id));
+  if (now.length + ids.length > GROUP) no(400, `A group can have ${GROUP} people at most`);
+  db.tx(() => { for (const u of ids) { db.run('INSERT INTO members (channel, user) VALUES (?, ?)', c.id, u); markRead(u, c.id, db.get('SELECT COALESCE(MAX(id), 0) n FROM messages WHERE channel = ?', c.id).n); } });   // what was said before isn't news
+  tellChannels(); tellVoices(); return { ok: true };
+});
+on('PATCH', '/api/groups/:id', ({ me, args, body }) => { const c = group(me, args[0]); db.run('UPDATE channels SET name = ? WHERE id = ?', groupName(body.name), c.id); tellChannels(); return { ok: true }; });
+on('DELETE', '/api/groups/:id', ({ me, args }) => {   // leaving. The last one out takes everything with them
+  const c = group(me, args[0]); db.run('DELETE FROM members WHERE channel = ? AND user = ?', c.id, me.id);
+  for (const x of conns) if (x.user.id === me.id && x.voice?.channel === c.id) hangUp(x);
+  if (peopleIn(c).length) { tellChannels(); tellVoices(); } else wipe(c);
+  return { ok: true };
+});
+
 // Messages
 on('GET', '/api/channels/:id/messages', ({ me, args, query }) => {
   const c = enter(me, args[0]);
-  const older = (id, n) => db.all('SELECT * FROM messages WHERE channel = ? AND id < ? ORDER BY id DESC LIMIT ?', c.id, id, n), newer = (id, n) => db.all('SELECT * FROM messages WHERE channel = ? AND id > ? ORDER BY id LIMIT ?', c.id, id, n);
+  const older = (id, n) => db.all('SELECT * FROM messages WHERE channel = ? AND thread IS NULL AND id < ? ORDER BY id DESC LIMIT ?', c.id, id, n), newer = (id, n) => db.all('SELECT * FROM messages WHERE channel = ? AND thread IS NULL AND id > ? ORDER BY id LIMIT ?', c.id, id, n);
   if (query.get('after')) { const rows = newer(int(query.get('after')), 51); return { later: rows.length > 50, messages: messageViews(rows.slice(0, 50)) }; }
   if (query.get('around')) {   // a stretch of history, for jumping to something found by searching
     const id = int(query.get('around')), up = older(id + 1, 26), down = newer(id, 26);
     return { more: up.length > 25, later: down.length > 25, messages: messageViews([...up.slice(0, 25).reverse(), ...down.slice(0, 25)]) };
   }
   const rows = older(query.get('before') ? int(query.get('before')) : Number.MAX_SAFE_INTEGER, 51);
-  return { more: rows.length > 50, later: false, messages: messageViews(rows.slice(0, 50).reverse()) };
+  return { more: rows.length > 50, later: false, seen: social.seenIn(me, c), messages: messageViews(rows.slice(0, 50).reverse()) };
 });
 /** Finds messages holding every word, newest first, only in places you can enter. "from:name" narrows it to one person. */
 on('GET', '/api/search', ({ me, query }) => {
@@ -430,10 +492,10 @@ on('GET', '/api/search', ({ me, query }) => {
   const words = str(query.get('q') ?? '', 100, 'The search').toLowerCase().split(/\s+/), who = [], look = [];
   for (const w of words.slice(0, 10)) (/^from:./.test(w) ? who : look).push(w.replace(/^from:@?/, ''));
   const one = query.get('channel') ? enter(me, query.get('channel')).id : null, before = query.get('before') ? int(query.get('before')) : Number.MAX_SAFE_INTEGER;
-  const rows = db.all(`SELECT m.* FROM messages m JOIN channels c ON c.id = m.channel WHERE m.id < ? AND (c.kind != 'dm' OR c.a = ? OR c.b = ?) ${one ? 'AND m.channel = ?' : ''}
+  const rows = db.all(`SELECT m.* FROM messages m JOIN channels c ON c.id = m.channel WHERE ${SEES} AND m.id < ? ${one ? 'AND m.channel = ?' : ''}
     ${who.map(() => 'AND m.user IN (SELECT id FROM users WHERE low(name) = ?)').join(' ')}
     ${look.map(() => "AND (instr(low(m.text), ?) OR instr(low(json_extract(m.gif, '$.title')), ?) OR EXISTS (SELECT 1 FROM files f WHERE f.message = m.id AND instr(low(f.name), ?)))").join(' ')}
-    ORDER BY m.id DESC LIMIT 31`, before, me.id, me.id, ...(one ? [one] : []), ...who, ...look.flatMap(w => [w, w, w]));
+    ORDER BY m.id DESC LIMIT 31`, me.id, before, ...(one ? [one] : []), ...who, ...look.flatMap(w => [w, w, w]));
   return { more: rows.length > 30, messages: messageViews(rows.slice(0, 30)) };
 });
 /** The newest Windows and Android apps on GitHub, asked for at most every ten minutes. If GitHub can't be reached, the last one known. */
@@ -461,36 +523,39 @@ function gifOf(g) {
 on('POST', '/api/channels/:id/messages', ({ me, args, body }) => {
   const c = enter(me, args[0]);
   if (posts.hit('u' + me.id)) no(429, 'Slow down a little');
-  const files = Array.isArray(body.files) ? body.files.slice(0, 10) : [], gif = gifOf(body.gif);
-  const text = str(body.text ?? '', 4000, 'The message', files.length || gif ? 0 : 1);
-  if (c.kind === 'dm' && member(c.a === me.id ? c.b : c.a).banned) no(403, 'They are no longer here');
+  const files = Array.isArray(body.files) ? body.files.slice(0, 10) : [], gif = body.sticker ? social.stickerOf(body.sticker) : gifOf(body.gif), made = social.cardOf(body.card);
+  const text = str(body.text ?? '', 4000, 'The message', files.length || gif || made ? 0 : 1);
+  if (c.kind === 'dm' && !isGroup(c)) { const them = member(c.a === me.id ? c.b : c.a); if (them.banned) no(403, 'They are no longer here'); if (social.apart(me.id, them.id)) no(403, 'This message can\'t be delivered'); }
   if (body.reply && message(body.reply).channel !== c.id) no(400, 'You can only reply in the same channel');
+  return { message: post(c, me, { text, files, gif, reply: body.reply, thread: body.thread ? social.rootOf(body.thread, c) : null, ...made }) };
+});
+/** Puts a message in a channel, and tells whoever should know. */
+function post(c, me, { text, files = [], gif = null, reply, thread, card = null, remind = null, hook = null }) {
   const id = db.tx(() => {
     files.forEach(f => own(me, f, 'message'));
-    const id = Number(db.run('INSERT INTO messages (channel, user, text, reply, at, gif) VALUES (?, ?, ?, ?, ?, ?)', c.id, me.id, text, body.reply || null, Date.now(), gif).lastInsertRowid);
+    const at = Date.now(), id = Number(db.run('INSERT INTO messages (channel, user, text, reply, at, gif, thread, card, remind, expires, hook) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', c.id, me.id, text, reply || null, at, gif, thread?.id ?? null, card, remind, c.expire ? at + c.expire * 1000 : null, hook).lastInsertRowid);
     files.forEach(f => db.run('UPDATE files SET message = ? WHERE id = ?', id, f));
-    markRead(me.id, c.id, id);
+    if (!hook && !thread) markRead(me.id, c.id, id);
     return id;
   });
-  const m = messageViews([message(id)])[0];
-  tell({ t: 'message', message: m }, audience(c));
-  notify(c, me, text, files.length, gif);
-  return { message: m };
-});
+  const m = messageViews([message(id)])[0], only = thread ? social.inThread(thread) : undefined;
+  tell({ t: 'message', message: m, ...(only && { to: only }) }, audience(c));
+  if (thread) tell({ t: 'changed', message: messageViews([message(thread.id)])[0] }, audience(c)); else if (!hook) social.tellSeen(me, c, id);
+  notify(c, me, text || (card ? JSON.parse(card).title : ''), files.length, gif, { only, as: hook });
+  social.look(id); return m;
+}
 on('PATCH', '/api/messages/:id', ({ me, args, body }) => {
   const m = message(args[0]), c = enter(me, m.channel);
-  if (m.user !== me.id) no(403, 'You can only edit your own messages');
-  const hasFiles = db.get('SELECT 1 FROM files WHERE message = ?', m.id);
-  db.run('UPDATE messages SET text = ?, edited = ? WHERE id = ?', str(body.text, 4000, 'The message', hasFiles || m.gif ? 0 : 1), Date.now(), m.id);
-  tell({ t: 'changed', message: messageViews([message(m.id)])[0] }, audience(c));
+  if (m.user !== me.id || m.hook) no(403, 'You can only edit your own messages');
+  const hasFiles = db.get("SELECT 1 FROM files WHERE message = ? AND used IS NOT 'preview'", m.id), text = str(body.text, 4000, 'The message', hasFiles || m.gif || m.card ? 0 : 1);
+  db.run('UPDATE messages SET text = ?, edited = ? WHERE id = ?', text, Date.now(), m.id); const other = social.linkIn(text) !== social.linkIn(m.text); if (other) social.unlook(m.id);
+  tell({ t: 'changed', message: messageViews([message(m.id)])[0] }, audience(c)); if (other) social.look(m.id);
   return { ok: true };
 });
 on('DELETE', '/api/messages/:id', ({ me, args }) => {
   const m = message(args[0]), c = enter(me, m.channel);
-  if (m.user !== me.id && (c.kind === 'dm' || RANK[me.role] < 1)) no(403, 'You can only delete your own messages');
-  db.all('SELECT id FROM files WHERE message = ?', m.id).forEach(f => forget(f.id));
-  db.run('DELETE FROM messages WHERE id = ?', m.id);
-  tell({ t: 'gone', id: m.id, channel: c.id }, audience(c));
+  if (m.user !== me.id && (c.kind === 'dm' || !can(me, 'messages'))) no(403, 'You can only delete your own messages');
+  if (m.user !== me.id) social.log(me, `deleted a message from ${member(m.user).name} in ${c.name}`); social.remove(m);
   return { ok: true };
 });
 on('POST', '/api/messages/:id/react', ({ me, args, body }) => {
@@ -600,11 +665,11 @@ on('POST', '/api/web-sounds', ({ me, body }) => {
 });
 on('DELETE', '/api/sounds/:id', ({ me, args }) => {
   if (args[0].startsWith('-')) {
-    const s = db.get('SELECT * FROM links WHERE id = ?', int(args[0].slice(1))) || no(404, 'That sound is gone'); if (s.user !== me.id) admin(me);
+    const s = db.get('SELECT * FROM links WHERE id = ?', int(args[0].slice(1))) || no(404, 'That sound is gone'); if (s.user !== me.id) may(me, 'messages');
     db.run('DELETE FROM links WHERE id = ?', s.id); tell({ t: 'sounds', sounds: sounds() }); return { ok: true };
   }
   const s = db.get('SELECT * FROM sounds WHERE id = ?', int(args[0])) || no(404, 'That sound is gone');
-  if (s.user !== me.id) admin(me);
+  if (s.user !== me.id) may(me, 'messages');
   db.run('DELETE FROM sounds WHERE id = ?', s.id);
   forget(s.file);
   tell({ t: 'sounds', sounds: sounds() });
@@ -697,7 +762,7 @@ on('POST', '/api/channels/:id/pads', ({ me, args, body }) => {
 });
 on('DELETE', '/api/pads/:id', ({ me, args }) => {
   const p = pad(me, args[0]);
-  if (p.user !== me.id) admin(me);
+  if (p.user !== me.id) may(me, 'messages');
   db.run('DELETE FROM pads WHERE id = ?', p.id); forget(p.file); tellLoop(p.channel);
   return { ok: true };
 });
@@ -724,7 +789,7 @@ on('PATCH', '/api/tracks/:id', ({ me, args, body }) => {
   return { ok: true };
 });
 on('DELETE', '/api/tracks/:id', ({ me, args }) => {
-  const t = aTrack(me, args[0]); if (t.user !== me.id) admin(me); const m = mixOf(t.channel), on = ['a', 'b'].filter(k => m[k].track === t.id); if (on.some(k => m[k].playing && deckAt(m[k], beatClock()) < t.long)) no(400, 'That track is playing. Stop it first.');
+  const t = aTrack(me, args[0]); if (t.user !== me.id) may(me, 'messages'); const m = mixOf(t.channel), on = ['a', 'b'].filter(k => m[k].track === t.id); if (on.some(k => m[k].playing && deckAt(m[k], beatClock()) < t.long)) no(400, 'That track is playing. Stop it first.');
   for (const k of on) Object.assign(m[k], { track: null, pos: 0, playing: false, loop: null, cue: 0, rate: 1 }); db.run('DELETE FROM tracks WHERE id = ?', t.id); forget(t.file); tell(crateView(t.channel), inCall(t.channel)); if (on.length) tellMix(t.channel);
   return { ok: true };
 });
@@ -785,14 +850,16 @@ async function handle(req, res) {
     const me = sessionOf(req);
     const f = /^\/files\/([\w-]{10,60})$/.exec(url.pathname);
     if (f && /^(GET|HEAD)$/.test(req.method)) return download(req, res, me || no(401, 'Sign in first'), f[1]);
-    if (req.method !== 'GET' && (req.headers['x-shittalk'] !== '1' || !sameSite(req))) no(403, 'Not allowed');
+    if (url.pathname === '/api/export' && req.method === 'GET') return await social.export(res, me || no(401, 'Sign in first'));
+    const hook = /^\/api\/hooks\/[\w-]+\/[\w-]+$/.test(url.pathname) && req.method === 'POST';   // carries its own key, and never uses a cookie
+    if (!hook && req.method !== 'GET' && (req.headers['x-shittalk'] !== '1' || !sameSite(req))) no(403, 'Not allowed');
     if (url.pathname === '/api/files' && req.method === 'POST') return reply(res, 200, await upload(req, me || no(401, 'Sign in first'), url.searchParams));
     for (const r of routes) {
       const m = r.method === req.method && r.re.exec(url.pathname);
       if (!m) continue;
       if (!r.open && !me) no(401, 'Sign in first');
       const body = req.method === 'GET' ? {} : await readBody(req); if (!cluster.leading) throw db.moved();   // it may have changed while the rest came in
-      const { head, ...out } = await r.run({ req, me, args: m.slice(1), query: url.searchParams, body });
+      const { head, ...out } = await r.run({ req, me, args: m.slice(1), query: url.searchParams, body, from: address(req) });
       return reply(res, 200, out, head);
     }
     no(404, 'Not found');
@@ -866,7 +933,7 @@ function connected(ws, me, phone, ua) {
 function readyFor(c) {
   const me = bySession(c.session) || c.user;
   return {
-    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), notify: me.notify }, users: users(), ...presence(), channels: channelsFor(me), unread: unread(me),
+    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), ...social.mine(me) }, emojis: social.emojis(), reports: social.reports(me), previews: db.setting('previews') !== '0', users: users(), ...presence(), channels: channelsFor(me), unread: unread(me),
     sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), gifKey: db.setting('gif_key') || '', webSounds: !!db.setting('sound_key'), pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
     pass: passFor(c.session), servers: cluster.view(),
   };
@@ -878,7 +945,7 @@ function heard(c, m) {
   else if (m.t === 'idle') { c.idle = !!m.on; if (!c.idle) c.at = Date.now(); tellOnline(); }
   else if (m.t === 'here') { c.at = Date.now(); tellOnline(); }
   else if (m.t === 'clock') send(c, { t: 'clock', sent: +m.sent, now: beatClock() });
-  else if (m.t === 'read') markRead(c.user.id, enter(c.user, m.channel).id, int(m.last));
+  else if (m.t === 'read') { const ch = enter(c.user, m.channel), last = int(m.last), was = db.get('SELECT last FROM reads WHERE user = ? AND channel = ?', c.user.id, ch.id)?.last || 0; if (last > was) { markRead(c.user.id, ch.id, last); social.tellSeen(c.user, ch, last); } }
   else if (m.t === 'typing') {
     if (typers.hit('u' + c.user.id)) return;
     const ch = enter(c.user, m.channel);
@@ -893,9 +960,10 @@ function heard(c, m) {
       c.voice = { channel: ch.id, muted: !!m.muted, deaf: !!m.deaf, video: !!m.video, screen: !!m.screen, rec: !!m.rec };
       if (ring && Date.now() - (c.rang || 0) > 5000) {
         c.rang = Date.now();
-        const other = ch.a === c.user.id ? ch.b : ch.a;
-        tell({ t: 'ring', channel: ch.id, user: c.user.id }, x => x.user.id === other);
-        if (db.get('SELECT notify FROM users WHERE id = ? AND banned = 0', other)?.notify !== 'none') push(other, { title: `${c.user.name} is calling`, body: 'Tap to answer', channel: ch.id, tag: 'ring' + ch.id, from: c.user.name, face: c.user.avatar || '', hue: c.user.hue }, 40);   // no use ringing later
+        const others = peopleIn(ch).filter(id => id !== c.user.id);
+        const wanted = id => { const u = db.get('SELECT * FROM users WHERE id = ?', id); return !!u && !social.hushed(u, ch, c.user.id, true); };
+        tell({ t: 'ring', channel: ch.id, user: c.user.id }, x => others.includes(x.user.id) && wanted(x.user.id));
+        for (const other of others.filter(wanted)) if (db.get('SELECT notify FROM users WHERE id = ? AND banned = 0', other)?.notify !== 'none') push(other, { title: `${c.user.name} is calling${isGroup(ch) ? ` in ${ch.name || 'a group'}` : ''}`, body: 'Tap to answer', channel: ch.id, tag: 'ring' + ch.id, from: c.user.name, face: c.user.avatar || '', hue: c.user.hue }, 40);   // no use ringing later
       }
       if (was !== ch.id) { db.run('UPDATE loops SET empty = NULL WHERE channel = ?', ch.id); send(c, loopView(ch.id)); send(c, crateView(ch.id)); send(c, mixView(ch.id)); }
     } else c.voice = null;
@@ -956,6 +1024,8 @@ if (command === 'reset') {
   console.log(u ? `Open this to choose a new password for ${u.name} (works once, for a day):\n${link('', newInvite(null, 1, 1, { reset: u.id }))}` : 'No such person. Use: reset <name>');
   process.exit(u ? 0 : 1);
 }
+
+const social = makeSocial({ db, on, no, str, int, enter, message, channel, tell, audience, conns, send, tellUsers, refresh, may, member, mayEnter, peopleIn, push, own, forget, filePath, leading: () => cluster.leading, messageViews, post, tellChannels, emoji, SAFE });
 
 // ---------- The master and its slaves ----------
 db.moved = () => Object.assign(new Oops(503, 'Another server is in charge right now'), { leader: cluster.leader });

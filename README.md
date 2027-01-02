@@ -2,7 +2,15 @@
 
 Chat, voice, video and screen sharing for you and your friends, on your own server. It runs in the browser and can be installed like an app on phones and computers. People join with an invite link, which offers them the Windows or Android app, or the web app. The owner can make others admins, so they can invite people too.
 
-- Text channels and private messages, with files, reactions, replies and every emoji
+- Text channels, private messages and private groups, with files, reactions, replies and every emoji
+- Threads, pinned messages, polls, and events that remind whoever is coming
+- Voice messages, bold, quotes, code and spoilers, link previews, and emoji and stickers of your own
+- Private channels, and members who may do only some of what admins do
+- A status, do not disturb, quiet hours, and muting for each chat
+- Read receipts, which everyone can turn off for themselves
+- Messages that disappear after a while, and a download of everything you wrote
+- Blocking, reporting, and a list of what admins did
+- Webhooks, so that other programs can post. See [Webhooks](#webhooks)
 - A mixing deck: two decks, a crossfader, EQ and beat matching, with your own music
 - Record the call, crop it, and post it or put it on the soundboard. Everyone sees when somebody records
 - A soundboard, with hundreds of thousands of online sounds if you add a free key from Freesound (Settings, This place)
@@ -120,6 +128,27 @@ Good to know:
 - The first time at a new address, browsers ask for the microphone again.
 - It is not a backup. Whatever is deleted is deleted everywhere.
 
+## Webhooks
+
+Other programs can post into a channel. Open the channel, choose the three dots at the top, then **Webhooks**, and make one. You get an address, which is shown only once. Anyone who has it can post there, so keep it to yourself.
+
+```sh
+curl -d '{"text": "The washing is done"}' https://chat.example.com/api/hooks/<id>/<key>
+```
+
+In Home Assistant, put this in `configuration.yaml`, then use the action `rest_command.shittalk` in an automation:
+
+```yaml
+rest_command:
+  shittalk:
+    url: "https://chat.example.com/api/hooks/<id>/<key>"
+    method: post
+    content_type: "application/json"
+    payload: '{"text": {{ message | tojson }}}'
+```
+
+A webhook can post up to 30 messages a minute.
+
 ## Internet speed
 
 Everything goes through your server. It uploads each screen share once for every viewer outside your home.
@@ -146,7 +175,7 @@ Everything is in the `data` folder: accounts, messages, files and keys. Stop the
 
 ## Privacy
 
-Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service, or Google's for the Android app. They are encrypted on the way, so that service can't read them. If you turn GIFs on, people's browsers load them straight from KLIPY, which sees their address and what they search for there. Online sounds also load straight from Freesound, which sees people's addresses, while your server does the searching. The server asks GitHub for the newest Windows and Android apps when someone opens that page in Settings.
+Messages and files are stored on your server and are not end-to-end encrypted, so whoever runs the server could read them. Calls are encrypted on the way to and from the server. Notifications go through the browser maker's push service, or Google's for the Android app. They are encrypted on the way, so that service can't read them. If you turn GIFs on, people's browsers load them straight from KLIPY, which sees their address and what they search for there. To show a preview under a link, your server opens the linked page, so that site sees your server's address. It never opens addresses on your own network, and you can turn previews off in Settings, This place. Somebody who reports a message shows a copy of it to the admins, also from a private chat. Online sounds also load straight from Freesound, which sees people's addresses, while your server does the searching. The server asks GitHub for the newest Windows and Android apps when someone opens that page in Settings.
 
 ## Build it yourself
 

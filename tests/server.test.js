@@ -194,6 +194,13 @@ test('private chats stay private', async () => {
   owner.say({ t: 'voice', channel: id }); await rest(); assert.ok(!bob.got.some(x => x.t === 'voice' && x.voices.some(v => v.user === ids.Rex)));
   ann.say({ t: 'voice', channel: null });
 });
+test('people can rename themselves, and sign in with the new name', async () => {
+  const change = name => bob.call('PATCH', '/api/me', { name });
+  assert.equal((await change('ANN')).status, 409); assert.equal((await change('everyone')).status, 409); assert.equal((await change('two words')).status, 400); assert.equal((await change('x')).status, 400);
+  ann.got.length = 0; assert.equal((await change('Robert')).status, 200); await ann.wait(m => m.t === 'users' && m.users.some(u => u.id === ids.Bob && u.name === 'Robert'));
+  const again = new Person(); assert.equal((await again.post('/api/login', { name: 'Bob', password: 'long enough 3' })).status, 401); assert.equal((await again.post('/api/login', { name: 'robert', password: 'long enough 3' })).status, 200);
+  assert.equal((await change('bob')).status, 200, 'another way to write it is fine'); assert.equal((await change('Bob')).status, 200);
+});
 test('files: type, size, ranges and clean-up', async () => {
   const put = (n, type, body = new Uint8Array(100).fill(7)) => bob.call('POST', `/api/files?name=${encodeURIComponent(n)}`, body, { 'content-type': type });
   const html = await put('../../x.html', 'text/html'); await bob.post(`/api/channels/${text}/messages`, { text: '', files: [html.id] });
@@ -239,7 +246,7 @@ test('loops: on the beat, only for the call, and gone after everyone leaves', as
   assert.equal((await bob.get('/files/' + f.id)).status, 200);
   await ann.post(`/api/channels/${voice}/pads`, { ...body, file: (await wav(ann)).id, name: 'Cats', bars: 1 }); await rest();
   const b = last(bob), q = b.pads[1]; assert.equal(b.start, a.start); const off = (q.at - b.start) / 2000; assert.ok(Math.abs(off - Math.round(off)) < 1e-6 && off >= 1, 'the second waits for a bar');
-  bob.say({ t: 'tempo', bpm: 90 }); await rest(); const c = last(ann); assert.equal(c.bpm, 90); const at = c.pads[0].at, bar = 240000 / 90; assert.equal(c.pads[1].at, at);
+  ann.got.length = 0; bob.say({ t: 'tempo', bpm: 90 }); const c = await ann.wait(x => x.t === 'loop' && x.bpm === 90); assert.equal(c.bpm, 90); const at = c.pads[0].at, bar = 240000 / 90; assert.equal(c.pads[1].at, at);
   assert.ok(Math.abs((at - b.start) / 2000 - (at - c.start) / bar) < 1e-3, 'still the same bar after a change of speed');
   bob.say({ t: 'pad', id: p.id, live: false }); bob.say({ t: 'volume', id: p.id, volume: 9 }); bob.say({ t: 'tempo', bpm: 9999 }); await rest();
   assert.equal(last(ann).pads[0].live, false); assert.equal(last(ann).pads[0].volume, 1); assert.equal(last(ann).bpm, 90);
@@ -261,6 +268,27 @@ test('loops: on the beat, only for the call, and gone after everyone leaves', as
 test('people get colours that are easy to tell apart', async () => {
   const hues = (await owner.wait(x => x.t === 'ready')).users.map(u => u.hue);
   for (const a of hues) for (const b of hues) if (a !== b) assert.ok(Math.min(Math.abs(a - b), 360 - Math.abs(a - b)) > 60, hues.join()); assert.equal(new Set(hues).size, 3);
+});
+test('groups: private chats of more than two', async () => {
+  for (const p of [ann, bob, owner]) { p.ws.close(); await rest(30); await p.live(); }
+  assert.equal((await ann.post('/api/groups', { users: [ids.Bob] })).status, 400, 'two people already have a chat');
+  const { code } = await owner.post('/api/invites', { uses: 1, days: 1 }), cat = new Person(); await cat.post('/api/join', { code, name: 'Cat', password: 'long enough 4' }); const catId = (await cat.live()).me.id;
+  const { id } = await ann.post('/api/groups', { users: [ids.Bob, catId, ids.Bob], name: 'Crew' }); assert.ok(id);
+  const c = (await bob.wait(m => m.t === 'channels' && m.channels.some(c => c.id === id))).channels.find(c => c.id === id); assert.deepEqual([c.kind, c.group, c.name, c.with], ['dm', true, 'Crew', [ids.Ann, ids.Bob, catId]]);
+  const f = await ann.call('POST', '/api/files?name=g.png', new Uint8Array(20).fill(1), { 'content-type': 'image/png' }), { message: m } = await ann.post(`/api/channels/${id}/messages`, { text: 'groupsecret', files: [f.id] });
+  await bob.wait(x => x.message?.id === m.id); await cat.wait(x => x.message?.id === m.id); assert.equal((await cat.get('/files/' + f.id)).status, 200);
+  for (const [w, u, b] of [['GET', `/api/channels/${id}/messages`], ['POST', `/api/channels/${id}/messages`, { text: 'x' }], ['POST', `/api/channels/${id}/call`, {}], ['DELETE', `/api/messages/${m.id}`], ['GET', '/files/' + f.id], ['PATCH', '/api/groups/' + id, { name: 'x' }], ['POST', `/api/groups/${id}/people`, { users: [ids.Rex] }], ['DELETE', '/api/groups/' + id], ['DELETE', '/api/channels/' + id]]) assert.equal((await owner.call(w, u, b)).status, 404, 'even the owner of the place: ' + w + u);
+  assert.equal((await owner.get('/api/search?q=groupsecret')).messages.length, 0); assert.equal((await cat.get('/api/search?q=groupsecret')).messages.length, 1);
+  ann.say({ t: 'voice', channel: id }); await bob.wait(x => x.t === 'ring' && x.channel === id); await cat.wait(x => x.t === 'ring' && x.channel === id); await rest();
+  assert.ok(!owner.got.some(x => x.message?.id === m.id || x.t === 'ring' || x.t === 'channels' && x.channels.some(c => c.id === id) || x.t === 'voice' && x.voices.some(v => v.channel === id)));
+  assert.equal((await bob.call('PATCH', '/api/groups/' + id, { name: '' })).status, 200);
+  assert.equal((await bob.post(`/api/groups/${id}/people`, { users: [ids.Rex] })).status, 200); await owner.wait(x => x.t === 'channels' && x.channels.some(c => c.id === id));
+  owner.ws.close(); const r = await owner.live(); assert.ok(!r.unread[id], 'what was said before is not news'); assert.equal((await owner.get(`/api/channels/${id}/messages`)).messages.length, 1);
+  ann.got.length = 0; assert.equal((await ann.call('DELETE', '/api/groups/' + id)).status, 200); await ann.wait(x => x.t === 'moved'); assert.equal((await ann.get(`/api/channels/${id}/messages`)).status, 404); assert.equal((await ann.get('/files/' + f.id)).status, 404);
+  for (const p of [bob, cat, owner]) assert.equal((await p.call('DELETE', '/api/groups/' + id)).status, 200);
+  await rest(50); assert.ok(!fs.existsSync(path.join(dir, 'files', f.id)), 'the last one out takes it all along');
+  const { message: dmMsg } = await ann.post(`/api/channels/${(await ann.post('/api/dm', { user: ids.Bob })).id}/messages`, { text: 'still works' }); assert.ok(dmMsg.id);
+  await owner.post(`/api/users/${catId}/ban`); cat.ws.close();
 });
 test('notifications only go to real push services', async () => {
   const keys = { p256dh: 'x', auth: 'y' };

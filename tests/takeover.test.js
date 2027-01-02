@@ -26,6 +26,8 @@ test('slaves copy everything, but not the call server\'s key', async () => {
     const mine = s.peek("SELECT value FROM settings WHERE key = 'livekit_secret'")[0].value; assert.ok(mine && mine !== M.peek("SELECT value FROM settings WHERE key = 'livekit_secret'")[0].value);
     assert.equal(s.peek("SELECT value FROM settings WHERE key = 'vapid'")[0].value, M.peek("SELECT value FROM settings WHERE key = 'vapid'")[0].value);
   }
+  const { code } = await rex.call(M, 'POST', '/api/invites', { uses: 1, days: 1 }), cat = new Person(); await cat.call(M, 'POST', '/api/join', { code, name: 'Cat', password: 'long enough 3' });
+  const crowd = M.peek('SELECT id FROM users').map(u => u.id), { id: g } = await rex.call(M, 'POST', '/api/groups', { users: crowd, name: 'Crew' }); await until('the group arrives', () => [A, B].every(s => s.peek('SELECT user FROM members WHERE channel = ?', g).length === 3));
   assert.ok(!M.peek('SELECT hash FROM slaves').some(x => x.hash.startsWith('sts_')), 'keys are not kept');
   const { message: m } = await rex.say(M, 'then this'); await ann.call(M, 'POST', `/api/messages/${m.id}/react`, { emoji: '🐶' }); const x = await rex.say(M, 'oops'); await rex.call(M, 'DELETE', '/api/messages/' + x.message.id);
   await until('it arrives', () => A.texts().at(-1) === 'then this' && B.peek('SELECT 1 FROM reactions').length === 1);
