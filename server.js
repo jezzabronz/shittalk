@@ -285,7 +285,7 @@ on('POST', '/api/join', async ({ req, body }) => {
       db.run('INSERT INTO sounds (id, name, emoji, file, user) VALUES (?, ?, ?, ?, ?)', db.nextId('sounds'), name, e, f, id);
     }
     // Start with a clean slate instead of everything ever said being unread.
-    db.run(`INSERT INTO reads SELECT ?, channel, MAX(id) FROM messages GROUP BY channel`, id);
+    db.run(`INSERT INTO reads (user, channel, last, base) SELECT ?, channel, MAX(id), MAX(id) FROM messages GROUP BY channel`, id);
     return id;
   });
   if (i.reset) for (const c of [...conns]) if (c.user.id === user) c.ws.close(4001);
@@ -464,7 +464,7 @@ on('POST', '/api/groups', ({ me, body }) => {
 on('POST', '/api/groups/:id/people', ({ me, args, body }) => {
   const c = group(me, args[0]), now = peopleIn(c), ids = guests(me, body.users).filter(id => !now.includes(id));
   if (now.length + ids.length > GROUP) no(400, `A group can have ${GROUP} people at most`);
-  db.tx(() => { for (const u of ids) { db.run('INSERT INTO members (channel, user) VALUES (?, ?)', c.id, u); markRead(u, c.id, db.get('SELECT COALESCE(MAX(id), 0) n FROM messages WHERE channel = ?', c.id).n); } });   // what was said before isn't news
+  db.tx(() => { for (const u of ids) { db.run('INSERT INTO members (channel, user) VALUES (?, ?)', c.id, u); const n = db.get('SELECT COALESCE(MAX(id), 0) n FROM messages WHERE channel = ?', c.id).n; markRead(u, c.id, n); db.run('UPDATE reads SET base = ? WHERE user = ? AND channel = ?', n, u, c.id); } });   // what was said before isn't news
   tellChannels(); tellVoices(); social.cameAndWent(me, c, ids, []); return { ok: true };
 });
 on('PATCH', '/api/groups/:id', ({ me, args, body }) => { const c = group(me, args[0]), name = groupName(body.name); db.run('UPDATE channels SET name = ? WHERE id = ?', name, c.id); tellChannels(); if (name !== c.name) social.note(me, c, name ? `named this group ${name}` : 'took the name off this group'); return { ok: true }; });
@@ -573,7 +573,7 @@ on('POST', '/api/messages/:id/react', ({ me, args, body }) => {
   tell({ t: 'changed', message: messageViews([message(m.id)])[0] }, audience(c));
   return { ok: true };
 });
-const markRead = (user, c, last) => db.run('INSERT INTO reads VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last = MAX(last, excluded.last)', user, c, last);
+const markRead = (user, c, last) => db.run('INSERT INTO reads (user, channel, last) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last = MAX(last, excluded.last)', user, c, last);
 
 // Files. Only these kinds are ever shown in the page. Anything else can only be downloaded.
 const SHOWN = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'video/mp4', 'video/webm', 'video/quicktime', 'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/ogg', 'audio/wav', 'audio/webm', 'audio/flac']);

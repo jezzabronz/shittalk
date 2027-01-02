@@ -75,6 +75,7 @@ export function openDb(path) {
     messages: ['gif TEXT', 'pinned INTEGER', 'thread INTEGER', 'card TEXT', 'remind INTEGER', 'expires INTEGER', 'preview TEXT', 'hook TEXT', 'later TEXT', 'note INTEGER'],
     users: ["can TEXT NOT NULL DEFAULT ''", 'status TEXT', 'dnd INTEGER NOT NULL DEFAULT 0', 'quiet TEXT', 'receipts INTEGER NOT NULL DEFAULT 1'],
     channels: ['private INTEGER NOT NULL DEFAULT 0', 'expire INTEGER NOT NULL DEFAULT 0', 'look TEXT'],
+    reads: ['base INTEGER NOT NULL DEFAULT 0'],   // where somebody came in. Up to there nothing is unread, but that doesn't mean they saw it
   };
   for (const [t, cols] of Object.entries(LATER)) { const has = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name); for (const c of cols) if (!has.includes(c.split(' ')[0])) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); }
   db.exec(`CREATE INDEX IF NOT EXISTS messages_thread ON messages (thread) WHERE thread IS NOT NULL; CREATE INDEX IF NOT EXISTS messages_expires ON messages (expires) WHERE expires IS NOT NULL;

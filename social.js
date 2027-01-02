@@ -67,7 +67,9 @@ export function makeSocial(x) {
   };
 
   // ---------- Who has read what ----------
-  s.seenIn = (me, c) => me.receipts ? Object.fromEntries(db.all('SELECT r.user, r.last FROM reads r JOIN users u ON u.id = r.user WHERE r.channel = ? AND u.receipts = 1 AND u.banned = 0', c.id).map(r => [r.user, r.last])) : {};
+  /** Only people who can open this chat, and only from what was said after they came. Before 0.18.2 nothing marked that point, so there the time they joined decides. */
+  s.seenIn = (me, c) => me.receipts ? Object.fromEntries(db.all(`SELECT u.*, r.last FROM reads r JOIN users u ON u.id = r.user WHERE r.channel = ? AND u.receipts = 1 AND u.banned = 0 AND r.last > r.base
+    AND COALESCE((SELECT at FROM messages WHERE id = r.last), u.created + 1) > u.created`, c.id).filter(u => mayEnter(u, c)).map(u => [u.id, u.last])) : {};
   s.tellSeen = (me, c, last) => { if (me.receipts) tell({ t: 'seen', channel: c.id, user: me.id, last }, o => !!o.user.receipts && o.user.id !== me.id && mayEnter(o.user, c)); };
 
   // ---------- Pins ----------

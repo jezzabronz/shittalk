@@ -63,4 +63,12 @@ test('the chat says who changed what', async () => {
   const { id: c } = await post(rex, '/channels', { name: 'plans', kind: 'text' }), set = b => call(rex, 'PATCH', '/channels/' + c, b); await set({ name: 'plans', private: true, people: [ids.Ann] }); await set({ private: true, people: [ids.Bob] }); await set({ private: true, people: [ids.Bob] }); await set({ private: false }); await set({ name: 'ideas' });
   assert.deepEqual((await notes(c)).map(n => n[1]), ['made this channel private', 'added Bob', 'removed Ann', 'opened this channel to everyone', 'renamed this channel from plans to ideas']);
 });
+test('somebody new has seen nothing yet, least of all private chats', async () => {
+  const { id: dm } = await post(ann, '/dm', { user: ids.Bob }); await msg(ann, 'between us', {}, dm); await msg(ann, 'said before', {}); const { code } = await post(rex, '/invites', { uses: 1, days: 1 }), cat = new Person(); await rest(20); await post(cat, '/join', { code, name: 'Cat', password: 'long enough 4' });
+  const r = await cat.live(M), id = r.me.id, seen = async c => (await get(ann, `/channels/${c}/messages`)).seen; assert.deepEqual(r.unread, {}); for (const c of [dm, text]) assert.ok(!(id in await seen(c)), 'not seen');
+  const { DatabaseSync } = await import('node:sqlite'), d = new DatabaseSync(path.join(M.dir, 'shittalk.db')); d.exec('PRAGMA busy_timeout = 3000'); d.prepare('UPDATE reads SET base = 0 WHERE user = ?').run(id); for (const c of [dm, text]) assert.ok(!(id in await seen(c)), 'nor with what older versions wrote');
+  const m = await msg(ann, 'said after', {}); await msg(ann, 'more between us', {}, dm); cat.ws.send(JSON.stringify({ t: 'read', channel: text, last: m.id })); cat.ws.send(JSON.stringify({ t: 'read', channel: dm, last: m.id + 1 })); await rest(200); assert.equal((await seen(text))[id], m.id); assert.ok(!(id in await seen(dm)));
+  d.prepare('UPDATE reads SET last = 99999999 WHERE user = ? AND channel = ?').run(id, dm); d.close(); assert.ok(!(id in await seen(dm)), 'whatever is written down');
+  const { id: g } = await post(ann, '/groups', { users: [ids.Bob, ids.Rex], name: 'Old' }); await msg(ann, 'before Cat', {}, g); await post(ann, `/groups/${g}/people`, { users: [id] }); assert.ok(!(id in await seen(g))); assert.equal((await get(cat, `/channels/${dm}/messages`)).status, 404); cat.ws.terminate();
+});
 test('nothing crashed', () => all.calm());
