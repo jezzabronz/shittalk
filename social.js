@@ -32,7 +32,7 @@ export function makeSocial(x) {
     return q.from < q.to ? now >= q.from && now < q.to : now >= q.from || now < q.to;
   };
   s.view = u => { const st = json(u.status); return { dnd: s.busy(u), can: u.can ? u.can.split(',') : [], status: st && (!st.until || st.until > Date.now()) ? st : null }; };
-  s.mine = u => ({ notify: u.notify, dndUntil: u.dnd, quiet: json(u.quiet), receipts: !!u.receipts, blocks: db.all('SELECT other FROM blocks WHERE user = ?', u.id).map(b => b.other), mutes: mutes(u.id), later: queued(u.id), looks: Object.fromEntries(db.all('SELECT channel, look FROM looks WHERE user = ?', u.id).map(l => [l.channel, json(l.look)])) });
+  s.mine = u => ({ notify: u.notify, dndUntil: u.dnd, quiet: json(u.quiet), receipts: !!u.receipts, phoneToo: !!u.phone_too, pcToo: !!u.pc_too, blocks: db.all('SELECT other FROM blocks WHERE user = ?', u.id).map(b => b.other), mutes: mutes(u.id), later: queued(u.id), looks: Object.fromEntries(db.all('SELECT channel, look FROM looks WHERE user = ?', u.id).map(l => [l.channel, json(l.look)])) });
   const until = v => { const n = Math.trunc(+v || 0); return n > Date.now() && n < Date.now() + 366 * 1440 * MINUTE ? n : 0; };
   s.change = (me, b) => {
     if (b.status !== undefined) {
@@ -46,6 +46,8 @@ export function makeSocial(x) {
       db.run('UPDATE users SET quiet = ? WHERE id = ?', q && JSON.stringify(q), me.id);
     }
     if (b.receipts !== undefined) db.run('UPDATE users SET receipts = ? WHERE id = ?', b.receipts ? 1 : 0, me.id);
+    if (b.phoneToo !== undefined) db.run('UPDATE users SET phone_too = ? WHERE id = ?', b.phoneToo ? 1 : 0, me.id);
+    if (b.pcToo !== undefined) db.run('UPDATE users SET pc_too = ? WHERE id = ?', b.pcToo ? 1 : 0, me.id);
     refresh(me.id); s.tellMine(me.id);
   };
   s.tellMine = id => { const u = db.get('SELECT * FROM users WHERE id = ?', id); if (u) toUser(id, { t: 'mine', me: s.mine(u) }); };

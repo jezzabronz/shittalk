@@ -32,7 +32,7 @@ self.addEventListener('notificationclick', e => {
   e.notification.close();
   const channel = e.notification.data?.channel, said = e.action === 'reply' && e.reply?.trim(); if (said) return e.waitUntil(answer(e.notification.data, said, e.notification.tag));
   e.waitUntil((async () => {
-    const open = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))[0];
+    const open = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true })).find(c => c.frameType !== 'nested');
     if (!open) return self.clients.openWindow('/' + (channel ? '#c=' + channel : ''));
     open.postMessage({ channel });
     return open.focus();

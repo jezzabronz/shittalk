@@ -73,7 +73,8 @@ export function openDb(path) {
   `);
   const LATER = {   // columns that came after the first version
     messages: ['gif TEXT', 'pinned INTEGER', 'thread INTEGER', 'card TEXT', 'remind INTEGER', 'expires INTEGER', 'preview TEXT', 'hook TEXT', 'later TEXT', 'note INTEGER'],
-    users: ["can TEXT NOT NULL DEFAULT ''", 'status TEXT', 'dnd INTEGER NOT NULL DEFAULT 0', 'quiet TEXT', 'receipts INTEGER NOT NULL DEFAULT 1'],
+    users: ["can TEXT NOT NULL DEFAULT ''", 'status TEXT', 'dnd INTEGER NOT NULL DEFAULT 0', 'quiet TEXT', 'receipts INTEGER NOT NULL DEFAULT 1', 'phone_too INTEGER NOT NULL DEFAULT 0', 'pc_too INTEGER NOT NULL DEFAULT 0'],   // the last two: notify there even while Sh!tTalk is open somewhere
+    push: ['phone INTEGER'],
     channels: ['private INTEGER NOT NULL DEFAULT 0', 'expire INTEGER NOT NULL DEFAULT 0', 'look TEXT'],
     reads: ['base INTEGER NOT NULL DEFAULT 0'],   // where somebody came in. Up to there nothing is unread, but that doesn't mean they saw it
   };

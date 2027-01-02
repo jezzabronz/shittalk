@@ -135,7 +135,7 @@ function unread(u) {
 }
 
 // ---------- Live connections ----------
-const conns = new Set();
+const conns = new Set();   // a chat tiled beside another has a connection of its own (pane), but is no device of its own
 const send = (c, m) => { if (c.ws.readyState === 1) c.ws.send(JSON.stringify(m)); };
 const tell = (m, only) => { for (const c of conns) if (!only || only(c)) send(c, m); };
 const audience = c => conn => mayEnter(conn.user, c);
@@ -147,9 +147,9 @@ const fresher = (a, b) => left(a) - left(b) || b.at - a.at;
 /** Every device each person is here with, the one they used last first. Windows of one browser share a sign-in, so they count as one device. A private call stays private: it isn't mentioned. */
 function devices() {
   const all = {};
-  for (const id of new Set([...conns].map(c => c.user.id))) {
+  for (const id of new Set([...conns].filter(c => !c.pane).map(c => c.user.id))) {
     const own = new Map();
-    for (const c of [...conns].filter(c => c.user.id === id).sort(fresher)) { const d = own.get(c.session); if (d) d.push(c); else own.set(c.session, [c]); }
+    for (const c of [...conns].filter(c => c.user.id === id && !c.pane).sort(fresher)) { const d = own.get(c.session); if (d) d.push(c); else own.set(c.session, [c]); }
     all[id] = [...own.values()].map(([c, ...more]) => ({
       name: c.device, app: c.app, phone: c.phone, state: left(c) ? 'away' : c.phone && !c.visible ? 'behind' : 'active',
       call: [c, ...more].some(x => x.voice && (k => k?.kind === 'voice' && !k.private)(channel(x.voice.channel))),
@@ -160,7 +160,7 @@ function devices() {
 /** Who is here, who of them has left every device lying, and whose is a phone. It's about the device they used last. */
 function presence() {
   const best = new Map();
-  for (const c of conns) { const b = best.get(c.user.id); if (!b || left(b) - left(c) > 0 || left(b) === left(c) && c.at > b.at) best.set(c.user.id, c); }
+  for (const c of conns) if (!c.pane) { const b = best.get(c.user.id); if (!b || left(b) - left(c) > 0 || left(b) === left(c) && c.at > b.at) best.set(c.user.id, c); }
   const who = test => [...best].filter(([, c]) => test(c)).map(([id]) => id).sort((a, b) => a - b);
   return { online: who(() => true), idle: who(left), phones: who(c => c.phone), devices: devices() };
 }
@@ -193,8 +193,8 @@ function throwOut(id, why) {
 
 // ---------- Notifications ----------
 const PUSH_HOSTS = /^(fcm\.googleapis\.com|([\w-]+\.)*push\.services\.mozilla\.com|([\w-]+\.)*push\.apple\.com|([\w-]+\.)*notify\.windows\.com)$/;
-async function push(user, note, seconds = DAY / 1000) {
-  for (const s of db.all('SELECT * FROM push WHERE user = ?', user)) {
+async function push(user, note, seconds = DAY / 1000, wants = () => true) {
+  for (const s of db.all('SELECT * FROM push WHERE user = ?', user).filter(wants)) {
     try {
       await webpush.sendNotification({ endpoint: s.endpoint, keys: JSON.parse(s.keys) }, JSON.stringify({ ...note, at: Date.now() }), { TTL: seconds, urgency: 'high', timeout: 10_000 });
     } catch (e) {
@@ -205,11 +205,13 @@ async function push(user, note, seconds = DAY / 1000) {
 }
 const mentions = (text, name) => text.toLowerCase().split(/[^\p{L}\p{N}_.@-]+/u).some(w => [`@${name.toLowerCase()}`, '@everyone'].includes(w.replace(/[.-]+$/, '')));
 function notify(c, from, text, filesCount, gif, { only, as, thread } = {}) {
-  const looking = new Set([...conns].filter(x => x.visible).map(x => x.user.id));
+  const seeing = [...conns].filter(x => x.visible), looking = new Set(seeing.map(x => x.user.id)), onPhone = new Set(seeing.filter(x => x.phone).map(x => x.user.id));
+  // Somebody who has it open needs no notification, unless they asked for it. A device that signed up before 0.19 counts as a phone.
+  const wants = u => looking.has(u.id) ? s => s.phone === 0 ? !!u.pc_too : !!u.phone_too && !onPhone.has(u.id) : () => true;
   const from_ = as || from.name; for (const u of db.all('SELECT * FROM users WHERE banned = 0 AND id != ?', as ? 0 : from.id)) {
-    const named = mentions(text, u.name); if (!mayEnter(u, c) || looking.has(u.id) || u.notify === 'none' || only && !only.includes(u.id) && !named || social.hushed(u, c, as ? null : from.id, named)) continue;
+    const named = mentions(text, u.name); if (!mayEnter(u, c) || looking.has(u.id) && !u.phone_too && !u.pc_too || u.notify === 'none' || only && !only.includes(u.id) && !named || social.hushed(u, c, as ? null : from.id, named)) continue;
     if (u.notify === 'mentions' && c.kind !== 'dm' && !named) continue;
-    push(u.id, { title: thread ? `${from_}, in a thread` : isGroup(c) ? `${from_} in ${c.name || 'a group'}` : c.kind === 'dm' ? from_ : `${from_} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id, ...(thread && { thread }), from: from_, face: as ? '' : from.avatar || '', hue: from.hue, ...(c.kind !== 'dm' && { room: c.name }) });
+    push(u.id, { title: thread ? `${from_}, in a thread` : isGroup(c) ? `${from_} in ${c.name || 'a group'}` : c.kind === 'dm' ? from_ : `${from_} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id, ...(thread && { thread }), from: from_, face: as ? '' : from.avatar || '', hue: from.hue, ...(c.kind !== 'dm' && { room: c.name }) }, undefined, wants(u));
   }
 }
 
@@ -808,10 +810,10 @@ on('POST', '/api/channels/:id/call', ({ me, args }) => {
 });
 
 // Notifications
-on('POST', '/api/push', ({ me, body }) => {
+on('POST', '/api/push', ({ req, me, body }) => {
   let host; try { const u = new URL(body.endpoint); host = u.protocol === 'https:' && !u.port && u.hostname; } catch { /* handled below */ }
   if (!host || !PUSH_HOSTS.test(host) || String(body.endpoint).length > 1000 || typeof body.keys?.p256dh !== 'string' || typeof body.keys?.auth !== 'string') no(400, 'This browser\'s notifications aren\'t supported');
-  db.run('INSERT INTO push VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET user = excluded.user, keys = excluded.keys', body.endpoint, me.id, JSON.stringify({ p256dh: body.keys.p256dh.slice(0, 200), auth: body.keys.auth.slice(0, 100) }));
+  db.run('INSERT INTO push (endpoint, user, keys, phone) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET user = excluded.user, keys = excluded.keys, phone = excluded.phone', body.endpoint, me.id, JSON.stringify({ p256dh: body.keys.p256dh.slice(0, 200), auth: body.keys.auth.slice(0, 100) }), body.phone || /Android|iPhone|iPad|iPod|ShittalkApp/.test(req.headers['user-agent'] || '') ? 1 : 0);
   return { ok: true };
 });
 on('DELETE', '/api/push', ({ me, body }) => { db.run('DELETE FROM push WHERE endpoint = ? AND user = ?', String(body.endpoint), me.id); return { ok: true }; });
@@ -819,7 +821,7 @@ on('DELETE', '/api/push', ({ me, body }) => { db.run('DELETE FROM push WHERE end
 // ---------- Web server ----------
 const SAFE = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cross-origin-resource-policy': 'same-origin' };
 const GIF_HOSTS = ['static.klipy.com', 'static1.klipy.com', 'static2.klipy.com'];
-const csp = () => `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: ${GIF_HOSTS.map(h => 'https://' + h).join(' ')}; media-src 'self' blob: https://cdn.freesound.org; font-src 'self'; connect-src 'self' https://api.klipy.com https://cdn.freesound.org${cluster.urls().map(u => ' ' + new URL(u).origin).join('')}; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+const csp = framed => `default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: ${GIF_HOSTS.map(h => 'https://' + h).join(' ')}; media-src 'self' blob: https://cdn.freesound.org; font-src 'self'; connect-src 'self' https://api.klipy.com https://cdn.freesound.org${cluster.urls().map(u => ' ' + new URL(u).origin).join('')}; manifest-src 'self'; worker-src 'self' blob:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${framed ? "'self'" : "'none'"}`;   // only our own page may hold a chat in a frame
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', woff2: 'font/woff2', webmanifest: 'application/manifest+json', mp3: 'audio/mpeg', wasm: 'application/wasm', json: 'application/json' };
 const PUBLIC = path.join(HERE, 'public');
 const statics = new Map(fs.readdirSync(PUBLIC).filter(n => TYPES[n.split('.').pop()]).map(n => ['/' + n, n]));
@@ -846,9 +848,9 @@ async function handle(req, res) {
       const file = statics.get(url.pathname);
       if (file) {
         const kind = file.split('.').pop();
-        let body = fs.readFileSync(path.join(PUBLIC, file));
+        const framed = kind === 'html' && url.searchParams.has('pane'); let body = fs.readFileSync(path.join(PUBLIC, file));
         if (/^(html|js|css|webmanifest)$/.test(kind) && !file.startsWith('livekit')) body = body.toString().replaceAll('{{v}}', encodeURIComponent(VERSION)).replaceAll('{{app}}', APP);
-        return res.writeHead(200, { ...SAFE, 'content-type': TYPES[kind], 'content-security-policy': csp(), 'permissions-policy': 'camera=(self), microphone=(self), display-capture=(self), geolocation=()', 'cache-control': url.searchParams.has('v') && VERSION !== 'dev' ? 'public, max-age=31536000, immutable' : 'no-cache' }).end(req.method === 'HEAD' ? undefined : body);
+        return res.writeHead(200, { ...SAFE, 'content-type': TYPES[kind], ...(framed && { 'x-frame-options': 'SAMEORIGIN' }), 'content-security-policy': csp(framed), 'permissions-policy': 'camera=(self), microphone=(self), display-capture=(self), geolocation=()', 'cache-control': url.searchParams.has('v') && VERSION !== 'dev' ? 'public, max-age=31536000, immutable' : 'no-cache' }).end(req.method === 'HEAD' ? undefined : body);
       }
     }
     const me = sessionOf(req);
@@ -915,11 +917,11 @@ function upgrade(req, socket, head) {
   if (!me || !sameSite(req)) return socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n');
   if (/^\/rtc(\/|$)/.test(where)) return passUpgrade(req, socket, head);
   if (where !== '/live') return socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n');
-  wss.handleUpgrade(req, socket, head, ws => connected(ws, me, /[?&]on=phone\b/.test(req.url), String(req.headers['user-agent'] || '')));
+  wss.handleUpgrade(req, socket, head, ws => connected(ws, me, /[?&]on=phone\b/.test(req.url), String(req.headers['user-agent'] || ''), /[?&]pane=1\b/.test(req.url)));
 }
 
-function connected(ws, me, phone, ua) {
-  const c = { ws, phone, device: deviceName(ua, phone), app: /Electron\/|ShittalkApp\//.test(ua), at: Date.now(), user: me, session: me.hash, voice: null, visible: false, alive: true };
+function connected(ws, me, phone, ua, pane) {
+  const c = { ws, phone, pane, device: deviceName(ua, phone), app: /Electron\/|ShittalkApp\//.test(ua), at: Date.now(), user: me, session: me.hash, voice: null, visible: false, alive: true };
   conns.add(c);
   send(c, readyFor(c));
   tellOnline();

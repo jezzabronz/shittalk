@@ -361,3 +361,19 @@ dialog.bigpic { width: fit-content; max-width: calc(100vw - 24px); min-width: mi
 /* On a wide screen the conversation stays together in the middle, and only the background goes on to the edges */
 #chat { --side-room: max(0px, (100% - 960px) / 2) } #log, #hits { padding-inline: var(--side-room) } #find, #composer { margin-inline: calc(var(--side-room) + 12px) } #typing { padding-inline: calc(var(--side-room) + 20px) } #later { margin-inline: calc(var(--side-room) + 16px) } #latest { right: calc(var(--side-room) + 18px) } .pictured #typing:not(:empty) { margin-left: calc(var(--side-room) + 12px); padding-inline: 12px }
 .msg:not(.note) { max-width: min(100% - 52px, 720px) }
+
+/* Several chats beside each other */
+#desk { display: grid; gap: var(--gap); min-width: 0; min-height: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); position: relative } #desk > iframe { width: 100%; height: 100%; border: 0; border-radius: var(--round); box-shadow: var(--edge), var(--lift); background: var(--bg); color-scheme: normal } #desk > iframe[hidden] { display: none }
+#desk[data-show="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)) } #desk[data-show=pile] { grid-template-rows: repeat(2, minmax(0, 1fr)) } #desk[data-show=row3] { grid-template-columns: repeat(3, minmax(0, 1fr)) } #desk[data-show=row4] { grid-template-columns: repeat(4, minmax(0, 1fr)) }
+#desk[data-show="3"], #desk[data-show="4"] { grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr)) } #desk[data-show="3"] > #main { grid-row: span 2 }
+#drop { display: none; position: absolute; inset: 0; z-index: 15; place-content: center; border-radius: var(--round); border: 3px dashed var(--link); background: color-mix(in srgb, var(--bg) 78%, transparent); font-weight: 600; font-size: 18px } .placing #drop { display: grid }
+.chan.beside:not(:hover) { background: color-mix(in srgb, var(--raise) 55%, transparent) }
+.pane #side, .pane #people, .pane #tips, .pane #banner, .pane #callbar { display: none !important } .pane #app:not([hidden]) { display: block; padding: 0; height: 100dvh; background: none } .pane #desk { display: block; height: 100% } .pane #main { display: flex; height: 100%; padding: 0; border-radius: 0; box-shadow: none } .pane #composer { margin-bottom: 12px }
+.tiled #room.chat-too { flex-direction: column } .tiled #room.chat-too #chat { flex: 1; min-height: 0; border-left: 0; border-top: 1px solid var(--line) } .tiled #room.chat-too #stage { flex: 0 0 46% }
+@media (max-width: 760px) { html:not(.pane) #desk { display: contents } html:not(.pane) #desk > iframe { display: none } }
+.pane #top { padding-left: 16px } .pane #top > svg.i, .pane #top > .face { display: grid }
+/* The switches above your name */
+#alerts { display: flex; align-items: center; gap: 8px; margin: 0 8px 6px; padding: 4px 6px 4px 12px; color: var(--dim); font-size: 13px } #alerts > svg.i { width: 15px; height: 15px; flex: none }
+.flip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 4px; border: 0; border-radius: 10px; background: none; color: var(--dim) } .flip svg.i { width: 15px; height: 15px } .flip > i { position: relative; width: 30px; height: 18px; border-radius: 9px; background: color-mix(in srgb, var(--dim) 45%, transparent); transition: background var(--quick) } .flip > i::after { content: ""; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); transition: transform var(--quick) }
+.flip[aria-checked=true] { color: var(--ink) } .flip[aria-checked=true] > i { background: var(--link) } .flip[aria-checked=true] > i::after { transform: translateX(12px) }
+#alerts { gap: 4px; padding-left: 10px } #alerts > span { white-space: nowrap; margin-left: 3px }

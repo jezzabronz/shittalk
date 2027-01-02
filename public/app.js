@@ -3,9 +3,13 @@ import { makeLoops, barOf } from '/loops.js?v={{v}}';
 import { makeMix } from '/mix.js?v={{v}}';
 import { makeServers } from '/servers.js?v={{v}}';
 import { makePhone } from '/phone.js?v={{v}}';
+import { makePanes } from '/panes.js?v={{v}}';
 import { makeMore } from '/more.js?v={{v}}';
 import { makeClips } from '/clips.js?v={{v}}';
 import { makeSynth, SOUNDS as VOICES, SCALES, KIT, silent, lasts } from '/synth.js?v={{v}}';
+
+// Set when this is one of several chats beside each other: which chat it is, and the page around it.
+const pane = window !== parent && +new URLSearchParams(location.search).get('pane') || 0, above = pane ? parent.panes : null;
 
 // ---------- Small helpers ----------
 const $ = s => document.querySelector(s);
@@ -52,6 +56,7 @@ const sure = (title, text, yes) => new Promise(ok => { const d = sheet(title, ()
 
 // ---------- Signing in ----------
 function gate() {
+  if (pane) { dead = true; return; } panes.clear();
   $('#app').hidden = true; const g = $('#gate'); g.hidden = false; servers.here = null; drawServers(); phone?.tell('gate'); phone?.look();
   const code = /join=([\w-]+)/.exec(location.hash)?.[1];
   let slave = ''; const form = (title, intro, fields, button, go) => {
@@ -83,8 +88,8 @@ function gate() {
 const S = { users: new Map(), online: new Set(), idle: new Set(), phones: new Set(), devices: {}, channels: [], icons: {}, emojis: [], reports: 0, unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
-const desktop = window.desktop;   // only there in the Windows app
-const phone = makePhone({   // only there in the Android app
+const desktop = pane ? null : window.desktop;   // only there in the Windows app
+const phone = pane ? null : makePhone({   // only there in the Android app
   open: m => { if (chan(m.channel)) { document.querySelectorAll('dialog').forEach(d => d.close()); open(m.channel); } },
   answer: m => { if (chan(m.channel)) { document.querySelectorAll('dialog').forEach(d => d.close()); open(m.channel); if (call.channel !== m.channel) call.join(m.channel); } },
   mute: () => call.state === 'on' && call.mute(), leave: () => call.state !== 'off' && call.leave(),
@@ -96,8 +101,8 @@ const loops = makeLoops({ say, prefs: call.prefs, call, changed: () => drawDeck(
 const synth = makeSynth({ say, loops, prefs: call.prefs, call, lit: () => lightKeys() });
 const mix = makeMix({ loops, prefs: call.prefs, call, changed: () => drawMix(), failed: t => toast(`Couldn't load ${t.name}`) });
 const clips = makeClips({ loops, synth, mix, call, changed: () => drawStage(), full: () => endClip() });
-const servers = makeServers({ desktop, changed: () => drawServers(), old: () => { if (!S.oldApp) toast('Another server is in charge now, but this Windows app is too old to follow. Get the new one in Settings, or use your browser.'); S.oldApp = true; },
-  carry: () => { if (S.here) S.drafts[S.here] = $('#composer textarea')?.value || ''; return { here: S.here, drafts: Object.fromEntries(Object.entries(S.drafts).filter(([, t]) => t)), call: call.wanted || 0, muted: call.muted, deaf: call.deaf }; } });
+const servers = pane ? { list: [], take() {}, drop() {}, me() {}, away: () => false, signedOut() {}, arrive: async () => null, seek: async () => false } : makeServers({ desktop, changed: () => drawServers(), old: () => { if (!S.oldApp) toast('Another server is in charge now, but this Windows app is too old to follow. Get the new one in Settings, or use your browser.'); S.oldApp = true; },
+  carry: () => { if (S.here) S.drafts[S.here] = $('#composer textarea')?.value || ''; panes.saveDrafts(); return { here: S.here, panes: panes.ids(), drafts: Object.fromEntries(Object.entries(S.drafts).filter(([, t]) => t)), call: call.wanted || 0, muted: call.muted, deaf: call.deaf }; } });
 let told; const tellDesktop = () => { if (!desktop) return; const now = { on: call.state === 'on', muted: call.muted, deaf: call.deaf }; if (JSON.stringify(now) !== told) { told = JSON.stringify(now); desktop.state(now); } };
 const tellPhone = () => { if (!phone) return; const on = call.state === 'on' || call.state === 'reconnecting', c = on && chan(call.channel); phone.call(on ? { on, name: c ? title(c) : 'Call', channel: call.channel, muted: call.muted, video: call.camera } : { on: false }); };
 const user = id => S.users.get(id) || { id, name: 'Someone', hue: 0, role: 'member' };
@@ -120,18 +125,18 @@ const doing = d => d.call ? (d.state === 'away' ? 'In a call, away' : 'In a call
 const deviceLines = id => h('span.devs', null, S.devices[id]?.length ? S.devices[id].map(d => { const what = `${d.name}, ${d.app ? 'app' : 'browser'}`; return h('small.device', { class: d.state, title: what, role: 'img', 'aria-label': `${what}: ${doing(d)}` }, icon(d.phone ? 'a-phone' : 'a-pc'), doing(d)); }) : h('small', null, 'Offline'));
 const face = (u, s, on) => h('span.face', { class: on || '', style: { '--hue': u.hue, ...(s && { '--s': s + 'px' }) }, 'aria-hidden': 'true' }, u.avatar ? h('img', { src: '/files/' + u.avatar, alt: '' }) : [...u.name][0].toUpperCase(), /^on/.test(on || '') && h('span.badge', null, icon(/handheld/.test(on) ? 'a-phone' : 'a-pc')));
 
-const M = makeMore({ h, fill, icon, tap, toast, api, attempt, sheet, sure, S, user, chan, title, face, upload: (...a) => upload(...a), messageView: (...a) => messageView(...a), isAdmin, can, picker: (...a) => picker(...a), pickPeople, groupSheet, editChannel, profile: id => profile(id), recorder: () => recorder(), open: id => open(id), redraw: () => drawLog('keep'), jump: (...a) => jump(...a), settle: () => settle(), sent: (...a) => sent(...a), square: f => square(f), ownIcon, size, $, touch, clock, call, phone });
+const M = makeMore({ h, fill, icon, tap, toast, api, attempt, sheet, sure, S, user, chan, title, face, upload: (...a) => upload(...a), messageView: (...a) => messageView(...a), isAdmin, can, picker: (...a) => picker(...a), pickPeople, groupSheet, editChannel, profile: id => profile(id), recorder: () => recorder(), open: id => open(id), redraw: () => drawLog('keep'), jump: (...a) => jump(...a), settle: () => settle(), sent: (...a) => sent(...a), square: f => square(f), ownIcon, size, $, touch, clock, call, phone, elsewhere: m => pane && m.channel !== pane && (above.go(m), true) });
 async function start() {
   dead = false; const bag = await servers.arrive(api); if (bag) S.bag = bag;
   try { await api('GET', '/hello'); } catch (e) {
     if (e.code === 401) return gate();
-    if (await servers.seek(e.leader)) return connect(); if (servers.going) return; if (!S.told) toast(e.message); S.told = true; return setTimeout(start, 2000);
+    if (await servers.seek(e.leader)) return connect(); if (servers.going) return; if (!S.told && !pane) toast(e.message); S.told = true; return setTimeout(start, 2000);
   }
   connect();
 }
 let last = 0, late = 0;   // when we last heard anything, so that a server that vanished without a word is noticed
 function connect() {
-  const mine = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live${handheld ? '?on=phone' : ''}`); last = Date.now(); late = 0;
+  const mine = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live?${handheld ? 'on=phone&' : ''}${pane ? 'pane=1' : ''}`); last = Date.now(); late = 0;
   ws.onmessage = e => { last = Date.now(); late = 0; const m = JSON.parse(e.data); heard[m.t]?.(m); };
   ws.onclose = e => { if (ws === mine) lost(e.code); };
 }
@@ -139,7 +144,7 @@ setInterval(() => { if (last && ws?.readyState < 2 && Date.now() - last > 12_000
 function lost(code) {
   if (dead || servers.going) return;
   if (code === 4001) { call.state !== 'off' && call.leave(); return gate(); }
-  document.body.classList.add('lost'); servers.drop(); if (retry === 2 && servers.list.length < 2) toast('Lost the connection. Trying again.');
+  document.body.classList.add('lost'); servers.drop(); if (!pane && retry === 2 && servers.list.length < 2) toast('Lost the connection. Trying again.');
   setTimeout(async () => {
     try { await api('GET', '/hello'); } catch (x) { if (x.code === 401) return gate(); if (servers.list.length > 1 || x.leader) { if (!await servers.seek(x.leader)) { if (!servers.going) lost(); return; } } }
     connect();
@@ -156,19 +161,20 @@ const heard = {
     still.told = 0; say({ t: 'visible', on: !document.hidden }); if (still.on) say({ t: 'idle', on: true }); if (call.state === 'on') call.report();
     servers.take(m.servers, m.pass); drawAll(); tellServers(); lookNewer(); if (phone) { phone.look(); phone.tell('ready'); phone.tell('push', { key: m.pushKey }); tellPhone(); }
     const bag = S.bag; S.bag = null; if (bag) { Object.assign(S.drafts, bag.drafts); }
+    if (pane) { S.drafts[pane] ??= above.draft(pane); return chan(pane) ? open(pane) : above.close(pane); }
     const asked = +/c=(\d+)/.exec(location.hash)?.[1]; history.replaceState(null, '', '/');
     const last = +localStorage.getItem('here'), first = chan(asked) || chan(bag?.here) || chan(S.here) || chan(last) || S.channels.find(c => c.kind === 'text') || S.channels[0];
-    if (first) open(first.id, !again && !asked && !bag?.here && innerWidth <= 760); if (!again) tips();
+    if (first) open(first.id, !again && !asked && !bag?.here && innerWidth <= 760); if (!again) { panes.restore(bag?.panes || panes.kept()); tips(); } else panes.tidy();
     if (webLater) { webLater = false; const d = sheet('You\'re in', () => [h('p', null, 'One last step: install the web app, so it gets its own icon and window.'), h('button.btn.zing', { onclick: () => { d.close(); webInstall(); } }, icon('download'), 'Install'), h('button.btn', { onclick: () => d.close() }, 'Not now')]); }
     if (bag?.call && chan(bag.call)) { call.muted = !!bag.muted; call.deaf = !!bag.deaf; call.join(bag.call); }
   },
   message({ message: m, to }) {
-    if (m.thread) { const there = M.inThread(m) && !document.hidden; if (to?.includes(S.me.id) && m.user !== S.me.id && !there && !M.hush(m, true)) { if (!phone?.quiet()) ding(); toast(`${user(m.user).name} replied in a thread: ${M.brief(m).slice(0, 80)}`, ['Show', () => M.go(m)]); desktop?.popup({ title: `${user(m.user).name}, in a thread`, text: M.brief(m), channel: m.channel }); } return; }
+    if (m.thread) { const there = (M.inThread(m) || panes.thread(m.thread)) && !document.hidden; if (!pane && to?.includes(S.me.id) && m.user !== S.me.id && !there && !M.hush(m, true)) { if (!phone?.quiet()) ding(); toast(`${user(m.user).name} replied in a thread: ${M.brief(m).slice(0, 80)}`, ['Show', () => M.go(m)]); desktop?.popup({ title: `${user(m.user).name}, in a thread`, text: M.brief(m), channel: m.channel }); } return; }
     const log = S.logs.get(m.channel); if (log?.later) { if (m.user === S.me.id && !m.hook && !m.note && m.channel === S.here) latest(); } else if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
     if (m.note) { if (m.channel === S.here) { drawLog('keep'); if (!document.hidden && atEnd()) seen(m.channel); } return; }
     const typed = m.channel + ':' + m.user; clearTimeout(S.typing.get(typed)); S.typing.delete(typed); drawTyping();
-    const looking = m.channel === S.here && !document.hidden && (!desktop || document.hasFocus()) && $('#log').offsetParent;
-    if ((m.user !== S.me.id || m.hook) && (m.hook || !M.blocked(m.user))) { if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!looking && !M.hush(m, tagged(m.text)) && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { if (!phone?.quiet()) ding(); const c = chan(m.channel); desktop?.popup({ title: (m.hook || user(m.user).name) + (c && (c.kind !== 'dm' || c.group) ? ` in ${title(c)}` : ''), text: m.text || m.card?.title || (m.gif ? 'Sent a GIF' : 'Sent a file'), channel: m.channel }); } }
+    const tiled = panes.counts(m.channel), looking = (tiled ? panes.shown(m.channel) : m.channel === S.here && $('#log').offsetParent) && !document.hidden && (!(desktop || above?.desktop) || (pane ? parent : window).document.hasFocus());
+    if ((m.user !== S.me.id || m.hook) && (m.hook || !M.blocked(m.user))) { if (tiled); else if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!pane && (!looking || desktop && S.me.pcToo) && !M.hush(m, tagged(m.text)) && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { if (!looking && !phone?.quiet()) ding(); const c = chan(m.channel); desktop?.popup({ title: (m.hook || user(m.user).name) + (c && (c.kind !== 'dm' || c.group) ? ` in ${title(c)}` : ''), text: m.text || m.card?.title || (m.gif ? 'Sent a GIF' : 'Sent a file'), channel: m.channel }); } }
     if (m.channel === S.here) drawLog(m.user === S.me.id && !log?.later ? 'end' : 'keep');
     drawLists(); if (m.channel === S.here) drawTop();
   },
@@ -177,7 +183,7 @@ const heard = {
   typing({ channel, user: u }) { if (M.blocked(u)) return; const k = channel + ':' + u; clearTimeout(S.typing.get(k)); S.typing.set(k, setTimeout(() => { S.typing.delete(k); drawTyping(); }, 4500)); drawTyping(); },
   users(m) { S.users = new Map(m.users.map(u => [u.id, u])); Object.assign(S.me, S.users.get(S.me.id)); drawAll(); drawLog('keep'); },
   online(m) { S.online = new Set(m.online); S.idle = new Set(m.idle); S.phones = new Set(m.phones); S.devices = m.devices; for (const e of document.querySelectorAll('[data-devices]')) fill(e, deviceLines(+e.dataset.devices)); drawLists(); drawPeople(); if (chan(S.here)?.kind === 'dm') drawTop(); },
-  channels(m) { S.channels = m.channels; if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
+  channels(m) { S.channels = m.channels; if (pane && !chan(pane)) return above.close(pane); panes.tidy(); if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
   voice(m) { const was = S.voices; for (const v of m.voices) if (v.rec && v.user !== S.me.id && v.channel === call.channel && !was.some(x => x.user === v.user && x.rec)) toast(`${user(v.user).name} is recording the call`); arrivals(was, m.voices); S.voices = m.voices; drawLists(); drawStage(); },
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
   loop(m) { loops.take(m); }, hit(m) { loops.hit(m); }, note(m) { synth.note(m); }, mix(m) { mix.take(m); }, crate(m) { mix.crate(m); }, clock(m) { loops.clock(m); },
@@ -193,18 +199,31 @@ const heard = {
   ring(m) { if (call.channel === m.channel) return; desktop?.popup({ title: `${user(m.user).name} is calling`, text: 'Click to open the chat and answer.', channel: m.channel }); const t = toast(`${user(m.user).name} is calling`, ['Answer', () => { stop(); open(m.channel); call.join(m.channel); }]); let n = 0; const timer = setInterval(() => { if (++n > 9 || !S.voices.some(v => v.channel === m.channel) && n > 1) return stop(); if (!phone?.quiet()) call.blip(660, 880, 660, 880); }, 2000), stop = () => { clearInterval(timer); t.remove(); }; if (!phone?.quiet()) call.blip(660, 880, 660, 880); },
   moved() { if (call.state !== 'off') call.leave(); },
   error(m) { toast(m.text); },
-  out(m) { dead = true; if (call.state !== 'off') call.leave(); S.me = null; gate(); toast(m.why); },
+  out(m) { dead = true; if (pane) return; if (call.state !== 'off') call.leave(); S.me = null; gate(); toast(m.why); },
 };
+
+if (pane) for (const k of ['honk', 'ring', 'voice', 'loop', 'hit', 'note', 'mix', 'crate', 'clock', 'sounds', 'moved', 'remind', 'reports', 'late', 'hush']) heard[k] = () => {};   // the page around this one does these
+const panes = makePanes({ h, desk: $('#desk'), main: $('#main'), S, chan, title, toast, changed: () => { drawLists(); drawTop(); } });
+if (!pane) window.panes = Object.assign(panes, { open: id => open(id), go: m => M.go(m), used: () => used(), call: async id => { await open(id); call.join(id); } });
+else {
+  window.pane = { draft: () => S.editing ? S.drafts[pane] || '' : $('#composer textarea')?.value ?? null, focus: () => $('#composer textarea')?.focus(), thread: () => M.thread?.id };
+  for (const k of ['keydown', 'keyup']) addEventListener(k, e => { if (k === 'keyup' || !e.target.closest?.('textarea, select, input, [contenteditable]')) above.key(e); });
+}
+/** Choose another chat to have beside this one. Also: drag one over from the list, or Ctrl+click it. */
+function addPane() {
+  const list = S.channels.filter(c => c.kind !== 'voice' && c.id !== S.here && !panes.has(c.id));
+  const d = sheet('Open beside this chat', () => list.length ? [...list.map(c => h('button.person', { onclick: () => { d.close(); panes.add(c.id); } }, c.kind === 'dm' ? chatFace(c, 34) : ownIcon('c' + c.id, 34) || icon(c.private ? 'lock' : 'hash'), h('span', null, title(c)))), !touch && h('p.hint', null, 'You can also drag a chat over from the list, or hold Ctrl and click it.')] : h('p.hint', null, 'There is no other chat to open.'));
+}
 
 // ---------- Side bar ----------
 function drawAll() { drawLists(); drawMe(); drawPeople(); drawTop(); drawStage(); }
 function drawLists() {
-  if (!S.me) return;
+  if (!S.me) return; if (pane) return above.unread(pane, S.unread[pane] || 0);
   $('#place').textContent = S.place; $('#mark').replaceChildren(ownIcon('place', 32) || h('img', { src: '/icon.svg?v={{v}}', alt: '' }));
   const inv = $('#invite'); inv.hidden = !can('invite'); inv.title = 'Invite someone'; inv.setAttribute('aria-label', 'Invite someone'); if (!inv.firstChild) inv.append(icon('user-plus')); inv.onclick = invites;
   const row = c => {
     const n = S.unread[c.id], dm = c.kind === 'dm', inside = S.voices.filter(v => v.channel === c.id);
-    return [h('button.chan', { class: [c.id === S.here && 'here', M.muted(c.id) && 'hushed', n && 'new', inside.length && 'busy'].filter(Boolean).join(' '), 'aria-current': c.id === S.here ? 'page' : null, onclick: () => { open(c.id); if (c.kind === 'voice' && call.channel !== c.id && !touch) call.join(c.id); } },
+    return [h('button.chan', { class: [c.id === S.here && 'here', panes.has(c.id) && 'here beside', M.muted(c.id) && 'hushed', n && 'new', inside.length && 'busy'].filter(Boolean).join(' '), 'aria-current': c.id === S.here ? 'page' : null, ...(c.kind !== 'voice' && !touch && { ...panes.drag(c.id), onauxclick: e => { if (e.button === 1) { e.preventDefault(); panes.add(c.id); } } }), onclick: e => { if (c.kind !== 'voice' && (e.ctrlKey || e.metaKey)) return panes.add(c.id); if (panes.shown(c.id)) return panes.focus(c.id); open(c.id); if (c.kind === 'voice' && call.channel !== c.id && !touch) call.join(c.id); } },
       dm ? chatFace(c, 28) : ownIcon('c' + c.id, 28) || icon(c.private ? 'lock' : c.kind === 'voice' ? 'volume-2' : 'hash'), h('span', null, title(c)), M.muted(c.id) && icon('bell-off'), n && h('i.count', { 'aria-label': n + ' unread' }, n > 99 ? '99+' : String(n))),
     ...inside.map(v => h('div.incall', { 'data-voice': v.user }, face(user(v.user), 24), h('span', null, user(v.user).name), v.rec && h('i.rec', { title: 'Recording the call' }), v.screen && icon('monitor-up'), v.video && icon('video'), v.deaf ? icon('headphone-off') : v.muted && icon('mic-off')))];
   };
@@ -216,8 +235,14 @@ function drawLists() {
   const total = Object.values(S.unread).reduce((a, b) => a + b, 0);
   document.title = (total ? `(${total}) ` : '') + S.place; (total ? navigator.setAppBadge?.(total) : navigator.clearAppBadge?.())?.catch?.(() => {});
 }
+/** Two switches that are always there: notify the phone, or the PC, even while Sh!tTalk is open. */
+const ALERTS = [['phoneToo', 'a-phone', 'Phone', 'Your phone also notifies you while you use Sh!tTalk on a PC', 'Your phone stays quiet while you use Sh!tTalk on a PC'], ['pcToo', 'a-pc', 'PC', 'Your PC notifies you even while you have Sh!tTalk open', 'Your PC stays quiet about a chat you have open']];
+function drawAlerts() {
+  fill($('#alerts'), icon('bell'), h('span.grow1', null, 'Always notify'), ALERTS.map(([k, i, name, yes, no]) => h('button.flip', { type: 'button', role: 'switch', 'aria-checked': String(!!S.me[k]), 'aria-label': `Always notify my ${name}`, title: S.me[k] ? yes : no,
+    onclick: () => attempt(async () => { const on = !S.me[k]; await api('PATCH', '/me', { [k]: on }); S.me[k] = on; drawAlerts(); toast(on ? yes : no); if (on && k === 'pcToo' && !handheld && canPush() && !pushOn()) askPush(); }) }, icon(i), h('i'))));
+}
 function drawMe() {
-  if (!S.me) return;
+  if (!S.me) return; drawAlerts();
   $('#mebar').replaceChildren(h('button.mine', { title: 'Your status', onclick: () => M.statusSheet() }, face(S.me, 34), h('span.who', null, S.me.name, M.statusLine(S.me) || '')),
     tap(call.muted ? 'mic-off' : 'mic', call.muted ? 'Unmute' : 'Mute', () => call.mute(), { class: call.muted ? 'off' : '', 'aria-pressed': String(call.muted) }),
     tap(call.deaf ? 'headphone-off' : 'headphones', call.deaf ? 'Hear again' : 'Stop hearing', () => call.deafen(), { class: call.deaf ? 'off' : '', 'aria-pressed': String(call.deaf) }),
@@ -260,10 +285,10 @@ const beside = to => { if (to != null) localStorage.setItem('beside', to ? 1 : 0
 /** The list of people. A call already shows who is in it, so there it stays away until asked for. */
 function people(flip) { const k = chan(S.here)?.kind === 'voice' ? 'people-voice' : 'people', kept = localStorage.getItem(k); let on = kept == null ? k === 'people' : kept === '1'; if (innerWidth <= 1080 && !flip) on = false; if (flip) { on = !$('#app').classList.contains('with-people'); localStorage.setItem(k, on ? 1 : 0); } $('#app').classList.toggle('with-people', on); }
 async function open(id, quiet) {
-  if (!chan(id)) return;
+  if (!chan(id)) return; if (pane && id !== pane) return above.open(id);
   if (S.here) S.drafts[S.here] = $('#composer textarea')?.value || '';
-  const other = S.here !== id; S.here = id; S.reply = S.editing = null; if (other) S.adding = [];
-  localStorage.setItem('here', id); if (!quiet) $('#app').classList.add('in');
+  const other = S.here !== id; S.here = id; S.reply = S.editing = null; if (other) S.adding = []; panes.close(id);
+  if (!pane) localStorage.setItem('here', id); if (!quiet) $('#app').classList.add('in');
   S.chatToo = beside(); S.big = null; S.freshFrom = null; if (other) { endFind(); if (S.logs.get(id)?.later) S.logs.delete(id); } people();
   drawLists(); drawTop(); drawStage(); drawComposer(); drawTyping();
   if (!S.logs.has(id)) {
@@ -274,16 +299,16 @@ async function open(id, quiet) {
   if (S.here !== id) return;
   const n = S.unread[id], list = S.logs.get(id).list; if (n) S.freshFrom = list.filter(m => m.user !== S.me.id && !m.note).slice(-n)[0]?.id;
   drawLog('end'); if (!quiet) seen(id);
-  if (!touch && chan(id).kind !== 'voice') $('#composer textarea')?.focus();
+  if (!touch && chan(id).kind !== 'voice' && (!pane || above.wanted === pane)) $('#composer textarea')?.focus();
 }
 function seen(id) { const last = S.logs.get(id)?.list.at(-1)?.id; if (document.hidden || !$('#log').offsetParent || S.logs.get(id)?.later) return; phone?.tell('seen', { channel: id }); if (last) say({ t: 'read', channel: id, last }); if (S.unread[id]) { delete S.unread[id]; drawLists(); } }
 function drawTop() {
   const c = chan(S.here); if (!c || !S.me) return; M.wear(); M.drawLater();
   const inThis = call.channel === c.id, voice = c.kind === 'voice';
-  fill($('#top'), tap('arrow-left', 'Back to channels', () => { S.drafts[S.here] = $('#composer textarea')?.value || ''; $('#app').classList.remove('in'); drawLists(); }, { id: 'back' }),
+  fill($('#top'), !pane && tap('arrow-left', 'Back to channels', () => { S.drafts[S.here] = $('#composer textarea')?.value || ''; $('#app').classList.remove('in'); drawLists(); }, { id: 'back' }),
     c.kind === 'dm' ? chatFace(c, 32) : ownIcon('c' + c.id, 32) || icon(c.private ? 'lock' : voice ? 'volume-2' : 'hash'), h('h1', null, title(c), c.group ? h('small', null, `${c.with.length} ${c.with.length === 1 ? 'person' : 'people'}`) : c.kind === 'dm' && [M.statusLine(mate(c)), deviceLines(mate(c).id)]),
-    c.kind === 'dm' && !inThis && tap('phone', 'Call ' + title(c), () => call.join(c.id)), (voice || c.kind === 'dm' && inThis) && tap('message-square', S.chatToo ? 'Hide the chat' : 'Show the chat', () => { S.chatToo = beside(!S.chatToo); drawStage(); drawTop(); drawLog('end'); seen(S.here); }, { 'aria-pressed': String(!!S.chatToo), class: !S.chatToo && S.unread[c.id] ? 'dot' : '' }),
-    tap('users', 'People', () => people(true)), tap('ellipsis', 'This chat', () => M.chatSheet(c.id)));
+    c.kind === 'dm' && !inThis && tap('phone', 'Call ' + title(c), () => pane ? above.call(c.id) : call.join(c.id)), (voice || c.kind === 'dm' && inThis) && tap('message-square', S.chatToo ? 'Hide the chat' : 'Show the chat', () => { S.chatToo = beside(!S.chatToo); drawStage(); drawTop(); drawLog('end'); seen(S.here); }, { 'aria-pressed': String(!!S.chatToo), class: !S.chatToo && S.unread[c.id] ? 'dot' : '' }),
+    !pane && innerWidth > 760 && tap('columns-2', 'Open another chat beside this one', addPane), !pane && tap('users', 'People', () => people(true)), tap('ellipsis', 'This chat', () => M.chatSheet(c.id)), (pane || panes.ids().some(panes.shown)) && tap('x', 'Close this chat', () => pane ? above.close(pane) : open(panes.ids()[0]), { id: 'shut' }));
   const bar = $('#callbar'); bar.hidden = call.state === 'off' || inThis;
   if (!bar.hidden) { bar.replaceChildren(icon('volume-2'), `In a call: ${title(chan(call.channel) || { name: 'call' })}. Go back to it`); bar.onclick = () => open(call.channel); }
 }
@@ -426,7 +451,7 @@ function drawHits() {
     F.more && h('button.btn', { type: 'button', onclick: () => find(true) }, 'Older results'));
 }
 async function jump(channel, id) {
-  if (S.here !== channel) await open(channel); if (S.here !== channel) return;
+  if (pane && channel !== pane) return above.go({ channel, id }); if (S.here !== channel) await open(channel); if (S.here !== channel) return;
   const r = await attempt(() => api('GET', `/channels/${channel}/messages?around=${id}`)); if (!r || S.here !== channel) return;
   if (!r.messages.some(m => m.id === id)) return toast('That message is gone');
   S.logs.set(channel, { list: r.messages, more: r.more, later: r.later, seen: r.seen }); endFind(); if ($('#chat').hidden) { S.chatToo = beside(true); drawStage(); }
@@ -1029,7 +1054,7 @@ for (const e of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart']
 /** Talking in a call counts as being there, even with nothing touched. */
 async function judge() { const now = Date.now(), quiet = desktop?.idle ? await desktop.idle() * 1000 >= STILL : still.watch ? still.gone : now - still.at >= STILL; setStill(quiet && now - still.spoke >= STILL); }
 /** Something was done right here. The server hears it now and then, to know which device is being used. */
-function used() { const now = still.at = Date.now(); if (still.on && !still.watch && !desktop?.idle) setStill(false); if (now - still.told > 20_000) { still.told = now; say({ t: 'here' }); } }
+function used() { if (pane) above.used(); const now = still.at = Date.now(); if (still.on && !still.watch && !desktop?.idle) setStill(false); if (now - still.told > 20_000) { still.told = now; say({ t: 'here' }); } }
 setInterval(judge, 5000);
 async function watchDevice() {
   try { const w = new IdleDetector(); const look = () => { still.gone = w.userState === 'idle' || w.screenState === 'locked'; judge(); }; w.addEventListener('change', look); await w.start({ threshold: STILL }); still.watch = w; look(); } catch (e) { console.error(e); still.watch = null; }
@@ -1075,7 +1100,7 @@ function desktopSettings(d) {
 // ---------- A newer app ----------
 const isNewer = (a, b) => { const n = v => String(v || '0').split('.').reduce((s, x) => s * 1000 + +x, 0); return n(a) > n(b); };
 /** In the Windows and Android apps: is there a newer one? The bar at the top says so, and comes back a day after being put away. */
-async function lookNewer() {
+async function lookNewer() { if (pane) return;
   if (!desktop && !phone || !S.me) return;
   try {
     const mine = desktop ? (await desktop.settings()).version : phone.version, w = await api('GET', desktop ? '/windows-app' : '/android-app'), [v, at] = (localStorage.getItem('newer') || '').split(' ');
@@ -1091,7 +1116,7 @@ const moodOf = s => s.state === 'copying' && s.files ? `Copying ${s.files} ${s.f
 const rankOf = s => s.kind === 'master' ? 'Master' : 'Slave ' + servers.list.indexOf(s);
 const bossName = s => s.name === 'Master' ? 'The master' : s.name;
 /** The bar across the top while the master isn't in charge, and the order of the servers in the side bar. */
-function drawServers() {
+function drawServers() { if (pane) return;
   const now = JSON.stringify([servers.list, servers.here, servers.held, servers.lost, S.me?.id, S.me?.role, S.newer, S.icons, $('#app').hidden]); if (now === S.fleet) return; S.fleet = now;
   const bar = $('#banner'), all = servers.list, many = all.length > 1, mine = servers.me(), master = all[0], owner = S.me?.role === 'owner';
   let text = '';
@@ -1243,18 +1268,18 @@ const later = what => localStorage.setItem('later-' + what, Date.now() + 14 * 86
 const canPush = () => !desktop && !phone && !!sw && 'PushManager' in window && 'Notification' in window;
 const pushOn = () => canPush() && Notification.permission === 'granted' && S.pushed;
 const bytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-async function subscribe() { try { const p = sw.pushManager; let s = await p.getSubscription(); if (s && !same(s.options.applicationServerKey, bytes(S.pushKey))) { await s.unsubscribe(); s = null; } s ||= await p.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(S.pushKey) }); await api('POST', '/push', s.toJSON()); S.pushed = true; } catch (e) { console.error(e); S.pushed = false; } return S.pushed; }
+async function subscribe() { try { const p = sw.pushManager; let s = await p.getSubscription(); if (s && !same(s.options.applicationServerKey, bytes(S.pushKey))) { await s.unsubscribe(); s = null; } s ||= await p.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(S.pushKey) }); await api('POST', '/push', { ...s.toJSON(), phone: handheld }); S.pushed = true; } catch (e) { console.error(e); S.pushed = false; } return S.pushed; }
 const same = (a, b) => { const x = new Uint8Array(a || 0); return x.length === b.length && x.every((v, i) => v === b[i]); };
 async function askPush() { if (await Notification.requestPermission() !== 'granted') { later('push'); toast('Notifications are blocked. You can allow them in the site settings.'); } else if (!await subscribe()) toast('Could not turn on notifications in this browser'); tips(); }
 async function unpush() { if (phone) return phone.unpush(); try { const s = await sw?.pushManager.getSubscription(); if (s) { await api('DELETE', '/push', { endpoint: s.endpoint }); await s.unsubscribe(); } } catch { /* signing out anyway */ } }
 function tips() {
-  if (!S.me) return; const box = $('#tips'), tip = (text, button, go, key) => box.replaceChildren(h('div.tip', null, h('p', null, text), h('button.btn.zing', { onclick: go }, button), tap('x', 'Not now', () => { later(key); tips(); })));
+  if (!S.me || pane) return; const box = $('#tips'), tip = (text, button, go, key) => box.replaceChildren(h('div.tip', null, h('p', null, text), h('button.btn.zing', { onclick: go }, button), tap('x', 'Not now', () => { later(key); tips(); })));
   if (!installed() && !wait('install') && (offer || isIos || ownApp())) tip('Install {{app}} to give it its own icon and window.', isIos ? 'Show me how' : 'Install', install, 'install');
   else if (canPush() && Notification.permission === 'default' && !wait('push')) tip('Want to know when someone messages you?', 'Turn on notifications', askPush, 'push');
   else box.replaceChildren();
 }
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(r => { sw = r; if ('Notification' in window && Notification.permission === 'granted' && S.me) subscribe(); tips(); }, () => {});
-navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.channel) open(e.data.channel); });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(r => { sw = r; if ('Notification' in window && Notification.permission === 'granted' && S.me && !pane) subscribe(); tips(); }, () => {});
+navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.channel && !pane) panes.has(e.data.channel) ? panes.focus(e.data.channel) : open(e.data.channel); });
 document.addEventListener('visibilitychange', () => { say({ t: 'visible', on: !document.hidden }); if (!document.hidden) used(); if (!document.hidden && S.here && S.me && atEnd()) seen(S.here); });
 addEventListener('hashchange', () => { if (/join=/.test(location.hash) && !S.me) gate(); });
 start();

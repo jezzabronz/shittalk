@@ -54,7 +54,7 @@ export function makeMore(x) {
     const d = sheet('Pinned messages', () => r.messages.length ? r.messages.map(m => h('button.hit', { onclick: () => { d.close(); M.go(m); } }, face(user(m.user), 30), h('span', null, h('span.head', null, h('b', null, m.hook || user(m.user).name), h('time', null, when(m.at))), h('span.text', null, M.brief(m))))) : h('p.hint', null, 'Nothing is pinned here yet. Point at a message, choose the three dots, then Pin it.'));
   }
   M.brief = m => m.text || m.card?.title || m.gif?.title || m.files.map(f => f.name).join(', ') || 'GIF';
-  M.go = async m => { await x.jump(m.channel, m.thread || m.id); if (m.thread) M.openThread(m.thread); };
+  M.go = async m => { if (x.elsewhere(m)) return; await x.jump(m.channel, m.thread || m.id); if (m.thread) M.openThread(m.thread); };
   async function hooks(id) {
     const list = (await attempt(() => api('GET', `/channels/${id}/hooks`)))?.hooks; if (!list) return;
     const d = sheet('Webhooks', () => [h('p.hint', null, 'A webhook is an address where another program, such as Home Assistant, can post messages into this channel.'), ...list.map(w => h('div.line', null, h('span.grow1', null, w.name), h('button.btn', { onclick: async () => { if (await sure(`Delete ${w.name}?`, 'Whatever uses it can\'t post here any more.', 'Delete') && await attempt(() => api('DELETE', '/hooks/' + w.id))) { list.splice(list.indexOf(w), 1); d.redraw(); } } }, 'Delete'))),
