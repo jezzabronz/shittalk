@@ -76,23 +76,34 @@ function menu() {
 }
 
 // ---------- Popups ----------
-const cards = []; let card = 0, ready = false;
-function pop({ title, text, channel }) {
-  const c = { id: ++card, title: String(title || '').slice(0, 80), text: String(text || '').slice(0, 220), channel: Number.isSafeInteger(channel) ? channel : null };
-  cards.push(c); if (cards.length > 3) cards.shift();
+const cards = [], waiting = new Map(); let card = 0, asked = 0, ready = false;
+const WIDE = 380, tall = c => c.reply ? 188 : 96, whole = n => Number.isSafeInteger(n) && n > 0 ? n : null;
+function pop({ title, text, channel, thread, reply, suggest }) {
+  const now = { title: String(title || '').slice(0, 80), text: String(text || '').slice(0, 220), channel: whole(channel), thread: whole(thread), suggest: (Array.isArray(suggest) ? suggest : []).filter(s => typeof s === 'string' && s).slice(0, 3).map(s => s.slice(0, 40)) };
+  now.reply = reply === true && !!now.channel;
+  let c = now.reply && cards.find(x => x.reply && !x.sent && x.channel === now.channel && x.thread === now.thread);   // one card for each chat, showing what was said last
+  if (c) Object.assign(c, now); else { c = { id: ++card, ...now }; cards.push(c); if (cards.length > 3) cards.splice(Math.max(0, cards.findIndex(x => !x.held && !x.typed)), 1); }
   if (!popup) {
-    popup = new BrowserWindow({ width: 380, height: 120, show: false, frame: false, transparent: true, resizable: false, movable: false, focusable: false, skipTaskbar: true, hasShadow: false, alwaysOnTop: true, webPreferences: web() });
+    popup = new BrowserWindow({ width: WIDE, height: 120, show: false, frame: false, transparent: true, resizable: false, movable: false, focusable: false, skipTaskbar: true, hasShadow: false, alwaysOnTop: true, webPreferences: web() });
     popup.setAlwaysOnTop(true, 'screen-saver'); popup.loadFile('popup.html'); popup.webContents.once('did-finish-load', () => { ready = true; deal(); });
+    popup.on('blur', () => popup.setFocusable(false));
   } else deal();
-  setTimeout(() => drop(c.id), 7000);
+  leave(c);
 }
-function drop(id) { const i = cards.findIndex(c => c.id === id); if (i >= 0) { cards.splice(i, 1); deal(); } }
+/** It goes away by itself, but not while you point at it or are typing. */
+function leave(c, after = c.typed ? 60_000 : c.reply ? 10_000 : 7000) { clearTimeout(c.timer); if (!c.held) c.timer = setTimeout(() => drop(c.id), after); }
+function drop(id) { const i = cards.findIndex(c => c.id === id); if (i >= 0) { clearTimeout(cards[i].timer); cards.splice(i, 1); deal(); } }
 function deal() {
   if (!ready) return;
-  if (!cards.length) return popup.hide();
-  const height = cards.length * 96 + 8, area = screen.getPrimaryDisplay().workArea;
-  popup.setBounds({ x: area.x + area.width - 392, y: area.y + area.height - height - 8, width: 380, height });
-  popup.webContents.send('cards', cards); popup.showInactive();
+  if (!cards.length) { popup.setFocusable(false); popup.hide(); return popup.webContents.send('cards', []); }
+  const height = cards.reduce((n, c) => n + tall(c), 8), area = screen.getPrimaryDisplay().workArea;
+  popup.setBounds({ x: area.x + area.width - WIDE - 12, y: area.y + area.height - height - 8, width: WIDE, height });
+  popup.webContents.send('cards', cards.map(({ id, title, text, reply, suggest }) => ({ id, title, text, reply, suggest }))); if (!popup.isVisible()) popup.showInactive();
+}
+/** The page sends it, because that is where you are signed in. Gives back what went wrong, or nothing. */
+function answer(id, text) {
+  const c = cards.find(x => x.id === id); if (!c?.reply || typeof text !== 'string' || !text.trim()) return 'That message is gone'; if (!win || !ours(win.webContents.getURL())) return 'Sh!tTalk isn\'t connected';
+  return new Promise(ok => { const n = ++asked, t = setTimeout(() => done('No answer from the server'), 12_000), done = problem => { clearTimeout(t); waiting.delete(n); if (!problem) { c.sent = true; c.held = false; popup.setFocusable(false); leave(c, 1500); } ok(problem); }; waiting.set(n, done); tell('answer', { n, channel: c.channel, thread: c.thread, text: text.trim().slice(0, 4000) }); });
 }
 
 // ---------- Sharing the screen ----------
@@ -124,7 +135,10 @@ app.whenReady().then(() => {
     save({ server: u.origin, servers: [] }); visit(/^#(join|c)=[\w-]+$/.test(u.hash) ? u.hash : ''); return '';
   });
   on('sources', local, () => sources()); on('choose', local, (id, sound) => { if (typeof sound === 'boolean') save({ sound }); choose?.(id); });
-  on('card', local, id => { const c = cards.find(x => x.id === id); drop(id); if (!c) return; show(); if (c.channel) tell('open', c.channel); });
+  on('card', local, id => { const c = cards.find(x => x.id === id); drop(id); if (!c) return; show(); if (c.channel) tell('open', c.channel, c.thread); });
+  on('shut', local, drop); on('answer', local, answer); on('hold', local, (id, held, text) => { const c = cards.find(x => x.id === id); if (c && !c.sent) { c.held = !!held; c.typed = !!text; leave(c); } });   // text: something is typed but not sent
+  on('type', local, () => { if (!popup) return; popup.setFocusable(true); popup.setSkipTaskbar(true); popup.focus(); popup.webContents.focus(); });
+  on('answered', ours, (n, problem) => waiting.get(n)?.(problem ? String(problem).slice(0, 120) : ''));
   on('popup', ours, m => { if (settings.popups) pop(m || {}); });
   on('keys', ours, list => keys.set(list));
   on('state', ours, c => { call = { on: !!c?.on, muted: !!c?.muted, deaf: !!c?.deaf }; menu(); });

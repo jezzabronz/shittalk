@@ -4,6 +4,7 @@ import { makeMix } from '/mix.js?v={{v}}';
 import { makeServers } from '/servers.js?v={{v}}';
 import { makePhone } from '/phone.js?v={{v}}';
 import { makePanes } from '/panes.js?v={{v}}';
+import { suggest } from '/suggest.js?v={{v}}';
 import { makeMore } from '/more.js?v={{v}}';
 import { makeClips } from '/clips.js?v={{v}}';
 import { makeSynth, SOUNDS as VOICES, SCALES, KIT, silent, lasts } from '/synth.js?v={{v}}';
@@ -151,6 +152,8 @@ function lost(code) {
   }, Math.min(servers.list.length > 1 ? 2500 : 15_000, 500 * 2 ** retry++) * (.7 + Math.random() * .6));
 }
 const tellServers = () => phone?.tell('servers', { urls: servers.list.map(s => s.url).filter(Boolean) });
+/** What the Windows app needs to let you answer from a popup. */
+const answerable = m => ({ reply: true, thread: m.thread, suggest: m.card ? [] : suggest(m.text, m.gif || m.files?.length) });
 const heard = {
   ready(m) {
     const again = !!S.me; retry = 0; S.told = false; document.body.classList.remove('lost'); if (call.state === 'off') call.wanted = 0;
@@ -169,12 +172,12 @@ const heard = {
     if (bag?.call && chan(bag.call)) { call.muted = !!bag.muted; call.deaf = !!bag.deaf; call.join(bag.call); }
   },
   message({ message: m, to }) {
-    if (m.thread) { const there = (M.inThread(m) || panes.thread(m.thread)) && !document.hidden; if (!pane && to?.includes(S.me.id) && m.user !== S.me.id && !there && !M.hush(m, true)) { if (!phone?.quiet()) ding(); toast(`${user(m.user).name} replied in a thread: ${M.brief(m).slice(0, 80)}`, ['Show', () => M.go(m)]); desktop?.popup({ title: `${user(m.user).name}, in a thread`, text: M.brief(m), channel: m.channel }); } return; }
+    if (m.thread) { const there = (M.inThread(m) || panes.thread(m.thread)) && !document.hidden; if (!pane && to?.includes(S.me.id) && m.user !== S.me.id && !there && !M.hush(m, true)) { if (!phone?.quiet()) ding(); toast(`${user(m.user).name} replied in a thread: ${M.brief(m).slice(0, 80)}`, ['Show', () => M.go(m)]); desktop?.popup({ title: `${user(m.user).name}, in a thread`, text: M.brief(m), channel: m.channel, ...answerable(m) }); } return; }
     const log = S.logs.get(m.channel); if (log?.later) { if (m.user === S.me.id && !m.hook && !m.note && m.channel === S.here) latest(); } else if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
     if (m.note) { if (m.channel === S.here) { drawLog('keep'); if (!document.hidden && atEnd()) seen(m.channel); } return; }
     const typed = m.channel + ':' + m.user; clearTimeout(S.typing.get(typed)); S.typing.delete(typed); drawTyping();
     const tiled = panes.counts(m.channel), looking = (tiled ? panes.shown(m.channel) : m.channel === S.here && $('#log').offsetParent) && !document.hidden && (!(desktop || above?.desktop) || (pane ? parent : window).document.hasFocus());
-    if ((m.user !== S.me.id || m.hook) && (m.hook || !M.blocked(m.user))) { if (tiled); else if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!pane && (!looking || desktop && S.me.pcToo) && !M.hush(m, tagged(m.text)) && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { if (!looking && !phone?.quiet()) ding(); const c = chan(m.channel); desktop?.popup({ title: (m.hook || user(m.user).name) + (c && (c.kind !== 'dm' || c.group) ? ` in ${title(c)}` : ''), text: m.text || m.card?.title || (m.gif ? 'Sent a GIF' : 'Sent a file'), channel: m.channel }); } }
+    if ((m.user !== S.me.id || m.hook) && (m.hook || !M.blocked(m.user))) { if (tiled); else if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!pane && (!looking || desktop && S.me.pcToo) && !M.hush(m, tagged(m.text)) && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { if (!looking && !phone?.quiet()) ding(); const c = chan(m.channel); desktop?.popup({ title: (m.hook || user(m.user).name) + (c && (c.kind !== 'dm' || c.group) ? ` in ${title(c)}` : ''), text: m.text || m.card?.title || (m.gif ? 'Sent a GIF' : 'Sent a file'), channel: m.channel, ...answerable(m) }); } }
     if (m.channel === S.here) drawLog(m.user === S.me.id && !log?.later ? 'end' : 'keep');
     drawLists(); if (m.channel === S.here) drawTop();
   },
@@ -1071,7 +1074,8 @@ async function useKeys() {
 }
 if (desktop) {
   desktop.onKey((what, on) => { if (what === 'hold') call.heldAnywhere(on); else if (call.state === 'on') { if (what === 'mute') call.mute(); else if (what === 'deafen') call.deafen(); } });
-  desktop.onOpen(id => chan(id) && open(id)); useKeys();
+  desktop.onOpen(async (id, thread) => { if (!chan(id)) return; await open(id); if (thread) M.openThread(thread); });
+  desktop.onAnswer?.(async a => { try { const r = await api('POST', `/channels/${a.channel}/messages`, { text: a.text, ...(a.thread && { thread: a.thread }) }); heard.message({ message: r.message }); if (!a.thread && !panes.counts(a.channel)) { delete S.unread[a.channel]; drawLists(); } desktop.answered(a.n, ''); } catch (e) { desktop.answered(a.n, e.fromServer ? e.message : 'Something went wrong'); } }); useKeys();
 }
 /** Waits for a key, or a side button of the mouse, and hands it over. Escape cancels. */
 function nextKey(button, done) {

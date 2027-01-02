@@ -2,7 +2,7 @@
 
 The same Sh!tTalk, with what a browser can't do on a phone:
 
-- Notifications that arrive when it's closed, and that you can answer from
+- Notifications that arrive when it's closed, and that you can answer from, with a few suggested replies
 - A ringing phone when someone calls you, with Answer on it
 - Calls that go on while the screen is off or you are in another app, with Mute and Hang up in the notification
 - Pictures and videos straight from your gallery or camera. It only ever sees the ones you choose. iPhone-style HEIC pictures become JPEG, so everyone can see them

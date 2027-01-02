@@ -86,4 +86,8 @@ test('a chat in a frame: only on our own page, and no device of its own', async 
   const { WebSocket } = await import('ws'), plain = await fetch(M.url + '/'), framed = await fetch(M.url + '/?pane=1'); assert.equal(plain.headers.get('x-frame-options'), 'DENY'); assert.match(plain.headers.get('content-security-policy'), /frame-ancestors 'none'/); assert.equal(framed.headers.get('x-frame-options'), 'SAMEORIGIN'); assert.match(framed.headers.get('content-security-policy'), /frame-ancestors 'self'/);
   const r = await ann.live(M); ann.ws.terminate(); await rest(100); const tile = new WebSocket(M.url.replace('http', 'ws') + '/live?pane=1', { headers: { cookie: ann.cookies.master, origin: M.url } }); await new Promise((ok, no) => { tile.on('open', ok); tile.on('error', no); }); await rest(100); assert.ok(!(await bob.live(M)).online.includes(r.me.id), 'a tile alone is nobody'); tile.terminate(); await ann.live(M);
 });
+test('suggested replies', async () => {
+  const { suggest } = await import('../public/suggest.js'); for (const [t, first] of [['Are you coming on Saturday?', 'Yes'], ['thanks mate', 'No worries'], ['where are you', 'On my way'], ['What time?', 'Soon'], ['lol', '😂'], ['how’s it going', 'Good, you?'], ['jump on?', 'Keen!'], ['the shop is shut', '👍'], ['', '👍'], [null, '👍']]) assert.equal(suggest(t)[0], first, String(t));
+  assert.equal(suggest('', 1)[0], '❤️'); for (const t of ['x'.repeat(4000), '? '.repeat(2000), 'how '.repeat(1000)]) { const at = Date.now(); assert.equal(suggest(t).length, 3); assert.ok(Date.now() - at < 100, 'quick'); }
+});
 test('nothing crashed', () => all.calm());

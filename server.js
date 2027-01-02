@@ -10,6 +10,7 @@ import * as webpush from 'web-push';
 import { openDb } from './db.js';
 import { token, hash, sign, same, hashPassword, checkPassword, limiter, livekitToken } from './auth.js';
 import { makeCluster } from './cluster.js';
+import { suggest } from './public/suggest.js';
 import { makeSocial } from './social.js';
 
 export const APP = 'Sh!tTalk';
@@ -211,7 +212,7 @@ function notify(c, from, text, filesCount, gif, { only, as, thread } = {}) {
   const from_ = as || from.name; for (const u of db.all('SELECT * FROM users WHERE banned = 0 AND id != ?', as ? 0 : from.id)) {
     const named = mentions(text, u.name); if (!mayEnter(u, c) || looking.has(u.id) && !u.phone_too && !u.pc_too || u.notify === 'none' || only && !only.includes(u.id) && !named || social.hushed(u, c, as ? null : from.id, named)) continue;
     if (u.notify === 'mentions' && c.kind !== 'dm' && !named) continue;
-    push(u.id, { title: thread ? `${from_}, in a thread` : isGroup(c) ? `${from_} in ${c.name || 'a group'}` : c.kind === 'dm' ? from_ : `${from_} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id, ...(thread && { thread }), from: from_, face: as ? '' : from.avatar || '', hue: from.hue, ...(c.kind !== 'dm' && { room: c.name }) }, undefined, wants(u));
+    push(u.id, { title: thread ? `${from_}, in a thread` : isGroup(c) ? `${from_} in ${c.name || 'a group'}` : c.kind === 'dm' ? from_ : `${from_} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id, ...(thread && { thread }), from: from_, face: as ? '' : from.avatar || '', hue: from.hue, ...(c.kind !== 'dm' && { room: c.name }), suggest: suggest(text, gif || filesCount) }, undefined, wants(u));
   }
 }
 

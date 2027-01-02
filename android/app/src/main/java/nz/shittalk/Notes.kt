@@ -44,7 +44,7 @@ object Notes {
     }
     fun open(context: Context, channel: Int, answer: Boolean = false): PendingIntent = PendingIntent.getActivity(context, channel * 2 + if (answer) 1 else 0,
         Intent(context, Main::class.java).setAction("open").putExtra("channel", channel).putExtra("answer", answer).putExtra("own", Store(context).secret).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), FLAG_IMMUTABLE or FLAG_UPDATE_CURRENT)
-    private fun act(context: Context, what: String, channel: Int, flag: Int = FLAG_IMMUTABLE) = PendingIntent.getBroadcast(context, channel, Intent(context, Actions::class.java).setAction(what).putExtra("channel", channel), flag or FLAG_UPDATE_CURRENT)
+    private fun act(context: Context, what: String, channel: Int, flag: Int = FLAG_IMMUTABLE, thread: Int = 0) = PendingIntent.getBroadcast(context, channel, Intent(context, Actions::class.java).setAction(what).putExtra("channel", channel).putExtra("thread", thread), flag or FLAG_UPDATE_CURRENT)
     private fun post(context: Context, tag: String, n: Notification) { try { NotificationManagerCompat.from(context).notify(tag, 0, n) } catch (_: SecurityException) { /* not allowed to */ } }
 
     fun show(context: Context, n: JSONObject) {
@@ -56,10 +56,10 @@ object Notes {
         val style = before?.let { MessagingStyle.extractMessagingStyleFromNotification(it) } ?: MessagingStyle(me)
         n.optString("room").takeIf { it.isNotEmpty() }?.let { style.setConversationTitle("#$it").setGroupConversation(true) }
         style.addMessage(body, n.optLong("at").takeIf { it > 0 } ?: System.currentTimeMillis(), who)
-        post(context, tag, message(context, id, style).setLargeIcon(who.icon?.let { it.toIcon(context) }).extend(NotificationCompat.WearableExtender()).build())
+        post(context, tag, message(context, id, style, n.optInt("thread"), n.optJSONArray("suggest")?.let { a -> List(minOf(a.length(), 3)) { a.optString(it).take(40) }.filter(String::isNotEmpty) }.orEmpty()).setLargeIcon(who.icon?.let { it.toIcon(context) }).extend(NotificationCompat.WearableExtender()).build())
     }
-    private fun message(context: Context, id: Int, style: MessagingStyle): NotificationCompat.Builder {
-        val reply = NotificationCompat.Action.Builder(R.drawable.reply, "Reply", act(context, "reply", id, FLAG_MUTABLE)).addRemoteInput(RemoteInput.Builder("text").setLabel("Message").build())
+    private fun message(context: Context, id: Int, style: MessagingStyle, thread: Int = 0, say: List<String> = emptyList()): NotificationCompat.Builder {
+        val reply = NotificationCompat.Action.Builder(R.drawable.reply, "Reply", act(context, "reply", id, FLAG_MUTABLE, thread)).addRemoteInput(RemoteInput.Builder("text").setLabel("Message").apply { if (say.isNotEmpty()) setChoices(say.toTypedArray<CharSequence>()) }.build())
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY).setAllowGeneratedReplies(true).build()
         return NotificationCompat.Builder(context, "messages").setSmallIcon(R.drawable.badge).setColor(0xFF8AA300.toInt()).setStyle(style).setAutoCancel(true).setCategory(Notification.CATEGORY_MESSAGE)
             .setContentIntent(open(context, id)).addAction(reply).setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -73,11 +73,11 @@ object Notes {
         note.flags = note.flags or Notification.FLAG_INSISTENT; post(context, tag, note)
     }
     /** After answering from the notification: shows what was sent, or why it wasn't. */
-    fun answered(context: Context, id: Int, text: String, problem: String?) {
+    fun answered(context: Context, id: Int, text: String, problem: String?, thread: Int = 0) {
         val old = NotificationManagerCompat.from(context).activeNotifications.find { it.tag == "c$id" }?.notification ?: return
         val style = MessagingStyle.extractMessagingStyleFromNotification(old) ?: return
         if (problem == null) style.addMessage(text, System.currentTimeMillis(), null as Person?) else style.addMessage("Not sent: $text ($problem)", System.currentTimeMillis(), null as Person?)
-        post(context, "c$id", message(context, id, style).setOnlyAlertOnce(true).setSilent(true).build())
+        post(context, "c$id", message(context, id, style, thread).setOnlyAlertOnce(true).setSilent(true).build())
     }
     fun gone(context: Context, id: Int) { NotificationManagerCompat.from(context).run { cancel("c$id", 0); cancel("ring$id", 0) } }
     fun gone(context: Context) = NotificationManagerCompat.from(context).run { activeNotifications.filter { it.tag != null }.forEach { cancel(it.tag, it.id) } }
@@ -112,10 +112,10 @@ class Actions : BroadcastReceiver() {
             "mute", "leave" -> Main.tell(JSONObject().put("t", intent.action))
             "reply" -> {
                 val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString()?.trim().orEmpty(); if (text.isEmpty()) return
-                val wait = goAsync(); val app = context.applicationContext
+                val under = intent.getIntExtra("thread", 0); val wait = goAsync(); val app = context.applicationContext
                 thread {
-                    val problem = runCatching { Store(app).api("POST", "/api/channels/$id/messages", JSONObject().put("text", text).put("files", org.json.JSONArray())) }.exceptionOrNull()
-                    Notes.answered(app, id, text, problem?.let { if (it is Store.Refused) it.message else "no connection" }); wait.finish()
+                    val problem = runCatching { Store(app).api("POST", "/api/channels/$id/messages", JSONObject().put("text", text).put("files", org.json.JSONArray()).apply { if (under > 0) put("thread", under) }) }.exceptionOrNull()
+                    Notes.answered(app, id, text, problem?.let { if (it is Store.Refused) it.message else "no connection" }, under); wait.finish()
                 }
             }
         }
