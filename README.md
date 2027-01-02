@@ -1,6 +1,6 @@
 # Sh!tTalk
 
-Chat, voice, video and screen sharing for you and your friends, on your own server. It runs in the browser and can be installed like an app on phones and computers. People join with an invite link.
+Chat, voice, video and screen sharing for you and your friends, on your own server. It runs in the browser and can be installed like an app on phones and computers. People join with an invite link, which offers them the Windows or Android app, or the web app. The owner can make others admins, so they can invite people too.
 
 - Text channels and private messages, with files, reactions, replies and every emoji
 - A mixing deck: two decks, a crossfader, EQ and beat matching, with your own music
@@ -16,6 +16,7 @@ Chat, voice, video and screen sharing for you and your friends, on your own serv
 - A looper in every call: record a beat, layer sounds on it together, and download the mix
 - Background noise removal, push to talk and a microphone test
 - Notifications
+- See which devices everyone is on, and whether each is in use, away or in a call
 - A second server that takes over when yours goes down, if you want one
 - An optional [Windows app](desktop/README.md) with hotkeys that work inside games
 - An optional [Android app](android/README.md) with real notifications, your gallery, and calls that go on with the screen off

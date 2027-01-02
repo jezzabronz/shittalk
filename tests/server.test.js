@@ -99,6 +99,21 @@ test('orange only when every device somebody is here with lies untouched', async
   two.say({ t: 'idle', on: true }); await seen(true); ann.got.length = 0; bob.say({ t: 'idle', on: false }); await seen(false);
   bob.say({ t: 'idle', on: true }); await seen(true); ann.got.length = 0; two.ws.close(); await rest(); bob.say({ t: 'idle', on: false }); const m = await seen(false); assert.ok(m.online.includes(ids.Bob));
 });
+test('every device somebody is here with, and how each is doing', async () => {
+  const pc = new Person(), cell = new Person(), ua = { Windows: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Electron/40.0', Android: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/140 Mobile Safari/537.36' };
+  const join = async (p, agent, q = '') => { assert.equal((await p.post('/api/login', { name: 'Bob', password: 'long enough 3' })).status, 200); p.got = []; p.ws = new WebSocket(base.replace('http', 'ws') + '/live' + q, { headers: { cookie: p.cookie, 'user-agent': agent } }); p.ws.on('message', d => p.got.push(JSON.parse(d))); await p.wait(m => m.t === 'ready'); };
+  const see = (name, f) => ann.wait(m => m.t === 'online' && m.devices[ids.Bob]?.some(d => d.name === name && f(d)), 4000);
+  ann.got.length = 0; await join(pc, ua.Windows); await join(cell, ua.Android, '?on=phone'); cell.say({ t: 'visible', on: true });
+  await see('Windows PC', d => d.app && !d.phone && d.state === 'active'); await see('Android phone', d => !d.app && d.phone && d.state === 'active');
+  ann.got.length = 0; pc.say({ t: 'idle', on: true }); const m = await see('Windows PC', d => d.state === 'away');
+  assert.equal(m.devices[ids.Bob].find(d => d.name === 'Android phone').state, 'active', 'each has its own'); assert.ok(!m.idle.includes(ids.Bob));
+  ann.got.length = 0; cell.say({ t: 'visible', on: false }); await see('Android phone', d => d.state === 'behind'); await see('Android phone', d => d.state === 'away');
+  ann.got.length = 0; pc.say({ t: 'voice', channel: voice }); await see('Windows PC', d => d.call); ann.got.length = 0; pc.say({ t: 'voice', channel: null }); await see('Windows PC', d => !d.call);
+  const { id: dm } = await pc.post('/api/dm', { user: ids.Rex }); ann.got.length = 0; pc.say({ t: 'voice', channel: dm }); await rest(300);
+  assert.ok(!ann.got.some(m => m.t === 'online' && m.devices[ids.Bob].some(d => d.call)), 'a private call stays private'); pc.say({ t: 'voice', channel: null });
+  assert.ok(!JSON.stringify(m.devices).includes('session'));
+  ann.got.length = 0; pc.ws.close(); cell.ws.close(); await ann.wait(m => m.t === 'online' && !m.devices[ids.Bob]?.some(d => d.name !== 'Computer'), 4000);
+});
 test('search, history and GIFs', async () => {
   const say = (p, t, c = text, more = {}) => p.post(`/api/channels/${c}/messages`, { text: t, ...more }), find = (p, q, more = '') => p.get('/api/search?q=' + encodeURIComponent(q) + more), texts = r => r.messages.map(m => m.text);
   const { message: a } = await say(ann, 'The ÉCLAIR van is 100% late_again'); await say(bob, 'an éclair for me'); await say(owner, 'chatting in the call', voice);
@@ -116,7 +131,7 @@ test('the newest Windows and Android apps are offered', async () => {
   const evil = file('0.99.0'); evil.assets[0].browser_download_url = 'https://evil.example/a.exe';
   const droid = (v, name = `Shittalk-${v}.apk`) => ({ tag_name: 'android-v' + v, draft: false, assets: [{ name, state: 'uploaded', size: 6, browser_download_url: `https://github.com/jezzabronz/shittalk/releases/download/android-v${v}/${name}` }] });
   const hub = http.createServer((q, r) => { asked++; r.end(JSON.stringify([droid('0.1.0'), droid('0.2.0'), droid('0.3.0', 'notes.txt'), file('0.9.0'), file('0.10.0'), file('0.2.0'), file('0.11.0', { draft: true }), file('0.12.0', { assets: [] }), { ...file('9.0.0'), tag_name: 'v9.0.0' }, evil])); }); await new Promise(ok => hub.listen(18119, '127.0.0.1', ok));
-  try { const all = await Promise.all([ann, bob, owner].map(p => p.get('/api/windows-app'))); for (const w of all) assert.equal(w.version, '0.10.0'); assert.match(all[0].url, /0\.10\.0\.exe$/); const a = await ann.get('/api/android-app'); assert.equal(a.version, '0.2.0'); assert.match(a.url, /android-v0\.2\.0\/Shittalk-0\.2\.0\.apk$/); assert.equal(asked, 1); assert.equal((await nobody.get('/api/windows-app')).status, 401); } finally { hub.close(); }
+  try { const all = await Promise.all([ann, bob, owner].map(p => p.get('/api/windows-app'))); for (const w of all) assert.equal(w.version, '0.10.0'); assert.match(all[0].url, /0\.10\.0\.exe$/); const a = await ann.get('/api/android-app'); assert.equal(a.version, '0.2.0'); assert.match(a.url, /android-v0\.2\.0\/Shittalk-0\.2\.0\.apk$/); assert.equal(asked, 1); for (const u of ['/api/windows-app', '/api/android-app']) assert.equal((await nobody.get(u)).status, 200, 'also with only an invite link'); } finally { hub.close(); }
 });
 test('synth notes reach only the others in the call, tidied up', async () => {
   for (const p of [ann, bob, owner]) { if (!p.ws || p.ws.readyState !== 1) await p.live(); p.say({ t: 'voice', channel: p === owner ? null : voice }); } await rest(); for (const p of [ann, bob, owner]) p.got.length = 0;
@@ -195,6 +210,7 @@ test('members can\'t do admin things, and admins can\'t touch the owner', async 
   for (const [w, u, b] of [['GET', '/api/invites'], ['POST', '/api/invites', {}], ['POST', '/api/channels', { name: 'x' }], ['DELETE', `/api/channels/${text}`], ['PATCH', '/api/place', { name: 'x' }], ['POST', `/api/users/${ids.Bob}/ban`, {}], ['POST', `/api/users/${ids.Ann}/role`, { role: 'admin' }]]) assert.equal((await ann.call(w, u, b)).status, 403, u);
   await owner.post(`/api/users/${ids.Ann}/role`, { role: 'admin' });
   assert.equal((await ann.post('/api/channels', { name: 'walks', kind: 'text' })).status, 200);
+  assert.ok((await ann.post('/api/invites', { uses: 1, days: 1 })).code, 'a new admin can invite');
   for (const what of ['ban', 'kick', 'reset', 'role']) assert.equal((await ann.post(`/api/users/${ids.Rex}/${what}`)).status, 403, what);
   assert.equal((await ann.post(`/api/users/${ids.Bob}/role`, { role: 'admin' })).status, 403);
 });

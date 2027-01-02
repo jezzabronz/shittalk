@@ -131,12 +131,28 @@ const tell = (m, only) => { for (const c of conns) if (!only || only(c)) send(c,
 const audience = c => conn => mayEnter(conn.user, c);
 // A device says itself when it hasn't been touched for a while. A phone that was put away can't: it sleeps.
 const STILL = +(process.env.AWAY_SECONDS || 300) * 1000, left = c => !!c.idle || c.phone && !c.visible && !c.voice && Date.now() - c.at >= STILL;
+/** What to call the device somebody is on, from what its browser says. An iPad says it is a Mac. */
+const deviceName = (ua, phone) => /iPad/.test(ua) || phone && /Macintosh/.test(ua) ? 'iPad' : /iPhone|iPod/.test(ua) ? 'iPhone' : /Android/.test(ua) ? (/Mobile/.test(ua) ? 'Android phone' : 'Android tablet') : /Windows/.test(ua) ? 'Windows PC' : /CrOS/.test(ua) ? 'Chromebook' : /Macintosh/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux PC' : phone ? 'Phone' : 'Computer';
+const fresher = (a, b) => left(a) - left(b) || b.at - a.at;
+/** Every device each person is here with, the one they used last first. Windows of one browser share a sign-in, so they count as one device. A private call stays private: it isn't mentioned. */
+function devices() {
+  const all = {};
+  for (const id of new Set([...conns].map(c => c.user.id))) {
+    const own = new Map();
+    for (const c of [...conns].filter(c => c.user.id === id).sort(fresher)) { const d = own.get(c.session); if (d) d.push(c); else own.set(c.session, [c]); }
+    all[id] = [...own.values()].map(([c, ...more]) => ({
+      name: c.device, app: c.app, phone: c.phone, state: left(c) ? 'away' : c.phone && !c.visible ? 'behind' : 'active',
+      call: [c, ...more].some(x => x.voice && channel(x.voice.channel)?.kind === 'voice'),
+    }));
+  }
+  return all;
+}
 /** Who is here, who of them has left every device lying, and whose is a phone. It's about the device they used last. */
 function presence() {
   const best = new Map();
   for (const c of conns) { const b = best.get(c.user.id); if (!b || left(b) - left(c) > 0 || left(b) === left(c) && c.at > b.at) best.set(c.user.id, c); }
   const who = test => [...best].filter(([, c]) => test(c)).map(([id]) => id).sort((a, b) => a - b);
-  return { online: who(() => true), idle: who(left), phones: who(c => c.phone) };
+  return { online: who(() => true), idle: who(left), phones: who(c => c.phone), devices: devices() };
 }
 let toldOnline = ''; const tellOnline = () => { const m = { t: 'online', ...presence() }, now = JSON.stringify(m); if (now === toldOnline) return; toldOnline = now; tell(m); };
 const voices = () => [...conns].filter(c => c.voice).map(c => ({ user: c.user.id, ...c.voice }));
@@ -432,8 +448,8 @@ async function askApps() {
   appsAt = Date.now();
 }
 const lookUp = async () => { if (Date.now() - appsAt > 600_000) await (asking ??= askApps().finally(() => { asking = null; })); };
-on('GET', '/api/windows-app', async () => { await lookUp(); return windows; });
-on('GET', '/api/android-app', async () => { await lookUp(); return android; });
+on('GET', '/api/windows-app', async () => { await lookUp(); return windows; }, true);   // open, for people who just got an invite link
+on('GET', '/api/android-app', async () => { await lookUp(); return android; }, true);
 /** GIFs stay where they are: KLIPY's rules don't allow copies, so only the address is kept, and only theirs is accepted. */
 function gifOf(g) {
   if (g == null) return null;
@@ -828,11 +844,11 @@ function upgrade(req, socket, head) {
   if (!me || !sameSite(req)) return socket.end('HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n');
   if (/^\/rtc(\/|$)/.test(where)) return passUpgrade(req, socket, head);
   if (where !== '/live') return socket.end('HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n');
-  wss.handleUpgrade(req, socket, head, ws => connected(ws, me, /[?&]on=phone\b/.test(req.url)));
+  wss.handleUpgrade(req, socket, head, ws => connected(ws, me, /[?&]on=phone\b/.test(req.url), String(req.headers['user-agent'] || '')));
 }
 
-function connected(ws, me, phone) {
-  const c = { ws, phone, at: Date.now(), user: me, session: me.hash, voice: null, visible: false, alive: true };
+function connected(ws, me, phone, ua) {
+  const c = { ws, phone, device: deviceName(ua, phone), app: /Electron\/|ShittalkApp\//.test(ua), at: Date.now(), user: me, session: me.hash, voice: null, visible: false, alive: true };
   conns.add(c);
   send(c, readyFor(c));
   tellOnline();
@@ -883,7 +899,7 @@ function heard(c, m) {
       }
       if (was !== ch.id) { db.run('UPDATE loops SET empty = NULL WHERE channel = ?', ch.id); send(c, loopView(ch.id)); send(c, crateView(ch.id)); send(c, mixView(ch.id)); }
     } else c.voice = null;
-    tellVoices();
+    tellVoices(); tellOnline();
   } else if (m.t === 'honk') {
     const s = c.voice && (m.web ? { web: { url: webSound(m.web.url), name: str(m.web.name, 80, 'The name') } } : m.sound < 0 ? db.get('SELECT id FROM links WHERE id = ?', int(-m.sound)) : db.get('SELECT id FROM sounds WHERE id = ?', int(m.sound)));
     if (!s) return;

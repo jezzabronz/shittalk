@@ -68,12 +68,18 @@ function gate() {
     const join = d => api('POST', '/join', { ...d, code });
     if (i.reset) form(`New password for ${i.reset}`, '', [pass(true)], 'Save and sign in', join);
     else if (i.setup) form('Welcome to {{app}}', 'You\'re the first one here, so you\'ll be the owner. Pick a name and a password.', [name, pass(true)], 'Set it up', join);
-    else form(`${i.by || 'Someone'} let you in`, `Join ${i.place}. Pick a name for everyone to see, and a password.`, [name, pass(true)], 'Join', join);
+    else {
+      const signUp = () => form(`${i.by || 'Someone'} let you in`, `Join ${i.place}. Pick a name for everyone to see, and a password.`, [name, pass(true)], 'Join', join);
+      if (installed() || !ownApp()) return signUp();
+      const page = (title, ...kids) => { g.replaceChildren(h('form', { onsubmit: e => e.preventDefault() }, h('img', { src: '/icon.svg?v={{v}}', alt: '' }), h('h1', null, title), ...kids)); g.querySelector('.way, .btn')?.focus(); };
+      const how = () => page(`${i.by || 'Someone'} let you in`, h('p.hint', null, `How do you want to use ${i.place}?`), ...ways(() => page(`Get the ${ownApp()} app`, ...appSteps(location.origin + '/#join=' + code), h('button.btn', { type: 'button', onclick: how }, 'Back')), () => { webLater = true; signUp(); }, signUp));
+      how();
+    }
   }, e => signIn(e.message));
 }
 
 // ---------- What we know ----------
-const S = { users: new Map(), online: new Set(), idle: new Set(), phones: new Set(), channels: [], unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
+const S = { users: new Map(), online: new Set(), idle: new Set(), phones: new Set(), devices: {}, channels: [], unread: {}, voices: [], sounds: [], logs: new Map(), here: 0, typing: new Map(), drafts: {} };
 let ws, retry = 0, dead = false;
 const say = m => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)); };
 const desktop = window.desktop;   // only there in the Windows app
@@ -101,7 +107,10 @@ const isAdmin = () => S.me.role !== 'member';
 const outranks = u => ({ member: 0, admin: 1, owner: 2 })[S.me.role] > ({ member: 0, admin: 1, owner: 2 })[u.role];
 /** A small computer or phone. Green: in use. Orange: on, but nothing touched for five minutes. Nothing, and a grey face: offline. */
 const presence = id => !S.online.has(id) ? 'off' : 'on' + (S.phones.has(id) ? ' handheld' : '') + (S.idle.has(id) ? ' idle' : '');
-const whereabouts = id => !S.online.has(id) ? 'Offline' : `${S.idle.has(id) ? 'Away from' : 'On'} their ${S.phones.has(id) ? 'phone' : 'PC'}`;
+const doing = d => d.call ? (d.state === 'away' ? 'in a call, away' : 'in a call') : { active: 'active', away: 'away', behind: 'in the background' }[d.state];
+const whereabouts = id => (S.devices[id] || []).map(d => `${d.name}: ${doing(d)}`).join(', ') || 'Offline';
+/** A line for every device somebody is here with, and how it is doing. */
+const deviceLines = (id, full = true) => S.devices[id]?.length ? S.devices[id].map(d => h('small.device', { class: d.state }, icon(d.phone ? 'a-phone' : 'a-pc'), `${d.name}${full ? d.app ? ', app' : ', browser' : ''}: ${doing(d)}`)) : [h('small', null, 'Offline')];
 const face = (u, s, on) => h('span.face', { class: on || '', style: { '--hue': u.hue, ...(s && { '--s': s + 'px' }) }, 'aria-hidden': 'true' }, u.avatar ? h('img', { src: '/files/' + u.avatar, alt: '' }) : [...u.name][0].toUpperCase(), /^on/.test(on || '') && h('span.badge', null, icon(/handheld/.test(on) ? 'a-phone' : 'a-pc')));
 
 async function start() {
@@ -133,7 +142,7 @@ const heard = {
   ready(m) {
     const again = !!S.me; retry = 0; S.told = false; document.body.classList.remove('lost'); if (call.state === 'off') call.wanted = 0;
     if (S.version && S.version !== m.version && call.state === 'off') return location.reload();
-    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), idle: new Set(m.idle), phones: new Set(m.phones), users: new Map(m.users.map(u => [u.id, u])) });
+    Object.assign(S, { me: m.me, version: m.version, place: m.place, channels: m.channels, unread: m.unread, sounds: m.sounds, voices: m.voices, gifKey: m.gifKey, webSounds: m.webSounds, pushKey: m.pushKey, maxFile: m.maxFile, maxSound: m.maxSound, online: new Set(m.online), idle: new Set(m.idle), phones: new Set(m.phones), devices: m.devices, users: new Map(m.users.map(u => [u.id, u])) });
     $('#gate').hidden = true; $('#gate').replaceChildren(); $('#app').hidden = false; S.logs.clear();
     still.told = 0; say({ t: 'visible', on: !document.hidden }); if (still.on) say({ t: 'idle', on: true }); if (call.state === 'on') call.report();
     servers.take(m.servers, m.pass); drawAll(); tellServers(); lookNewer(); if (phone) { phone.look(); phone.tell('ready'); phone.tell('push', { key: m.pushKey }); tellPhone(); }
@@ -141,6 +150,7 @@ const heard = {
     const asked = +/c=(\d+)/.exec(location.hash)?.[1]; history.replaceState(null, '', '/');
     const last = +localStorage.getItem('here'), first = chan(asked) || chan(bag?.here) || chan(S.here) || chan(last) || S.channels.find(c => c.kind === 'text') || S.channels[0];
     if (first) open(first.id, !again && !asked && !bag?.here && innerWidth <= 760); if (!again) tips();
+    if (webLater) { webLater = false; const d = sheet('You\'re in', () => [h('p', null, 'One last step: install the web app, so it gets its own icon and window.'), h('button.btn.zing', { onclick: () => { d.close(); webInstall(); } }, icon('download'), 'Install'), h('button.btn', { onclick: () => d.close() }, 'Not now')]); }
     if (bag?.call && chan(bag.call)) { call.muted = !!bag.muted; call.deaf = !!bag.deaf; call.join(bag.call); }
   },
   message({ message: m }) {
@@ -155,7 +165,7 @@ const heard = {
   gone({ id, channel }) { const log = S.logs.get(channel); if (log) log.list = log.list.filter(x => x.id !== id); if (channel === S.here) drawLog('keep'); },
   typing({ channel, user: u }) { const k = channel + ':' + u; clearTimeout(S.typing.get(k)); S.typing.set(k, setTimeout(() => { S.typing.delete(k); drawTyping(); }, 4500)); drawTyping(); },
   users(m) { S.users = new Map(m.users.map(u => [u.id, u])); Object.assign(S.me, S.users.get(S.me.id)); drawAll(); drawLog('keep'); },
-  online(m) { S.online = new Set(m.online); S.idle = new Set(m.idle); S.phones = new Set(m.phones); drawLists(); drawPeople(); if (chan(S.here)?.kind === 'dm') drawTop(); },
+  online(m) { S.online = new Set(m.online); S.idle = new Set(m.idle); S.phones = new Set(m.phones); S.devices = m.devices; for (const e of document.querySelectorAll('[data-devices]')) fill(e, deviceLines(+e.dataset.devices)); drawLists(); drawPeople(); if (chan(S.here)?.kind === 'dm') drawTop(); },
   channels(m) { S.channels = m.channels; if (call.channel && !chan(call.channel)) call.leave(); if (!chan(S.here) && S.channels[0]) open(S.channels[0].id); else { drawLists(); drawTop(); } },
   voice(m) { const was = S.voices; for (const v of m.voices) if (v.rec && v.user !== S.me.id && v.channel === call.channel && !was.some(x => x.user === v.user && x.rec)) toast(`${user(v.user).name} is recording the call`); arrivals(was, m.voices); S.voices = m.voices; drawLists(); drawStage(); },
   sounds(m) { S.sounds = m.sounds; drawDeck(); },
@@ -200,7 +210,7 @@ function drawMe() {
 function drawPeople() {
   if (!S.me) return;
   const all = [...S.users.values()].filter(u => !u.banned), on = all.filter(u => S.online.has(u.id)), off = all.filter(u => !S.online.has(u.id));
-  const row = u => h('button.person', { class: S.online.has(u.id) ? '' : 'away', onclick: () => profile(u.id) }, face(u, 34, presence(u.id)), h('span', null, u.name, h('small', null, whereabouts(u.id))), u.role === 'owner' ? icon('crown') : u.role === 'admin' && icon('shield'));
+  const row = u => h('button.person', { class: S.online.has(u.id) ? '' : 'away', onclick: () => profile(u.id) }, face(u, 34, presence(u.id)), h('span', null, h('span.named', null, u.name, u.role === 'owner' ? icon('crown') : u.role === 'admin' && icon('shield')), ...deviceLines(u.id, false)));
   fill($('#people'), h('h2', null, `Online, ${on.length}`), ...on.map(row), ...(off.length ? [h('h2', null, `Offline, ${off.length}`), ...off.map(row)] : []));
 }
 function newDm() {
@@ -917,11 +927,12 @@ function profile(id) {
   const act = (what, body, note) => attempt(async () => { await api('POST', `/users/${id}/${what}`, body || {}); toast(note); d.close(); });
   const d = sheet(user(id).name, () => {
     const u = user(id), self = id === S.me.id;
-    return [h('div.line', null, face(u, 64), h('div.grow1', null, h('p', null, { owner: 'Owner', admin: 'Admin', member: 'Member' }[u.role]), h('p.hint', null, u.banned ? 'Banned' : whereabouts(id)))),
+    return [h('div.line', null, face(u, 64), h('div.grow1', null, h('p', null, { owner: 'Owner', admin: 'Admin', member: 'Member' }[u.role]), u.banned ? h('p.hint', null, 'Banned') : h('div.devices', { 'data-devices': id }, ...deviceLines(id)))),
       self ? h('button.btn', { onclick: () => { d.close(); settings(); } }, 'Your settings') : !u.banned && h('button.btn.zing', { onclick: () => { d.close(); dm(id); } }, icon('message-square'), 'Private chat'),
       !self && h('label', null, 'Their volume in calls, for you', h('input', { type: 'range', min: 0, max: 1, step: .05, value: call.volumes[id] ?? 1, oninput: e => call.volume(id, +e.target.value) })),
-      !self && isAdmin() && outranks(u) && [h('h3', null, 'Admin'), h('div.line', null,
-        S.me.role === 'owner' && h('button.btn', { onclick: () => act('role', { role: u.role === 'admin' ? 'member' : 'admin' }, 'Done') }, u.role === 'admin' ? 'Make a member' : 'Make an admin'),
+      !self && S.me.role === 'owner' && !u.banned && [h('h3', null, 'Role'), h('p.hint', null, 'Admins can invite people, change channels, delete messages, and kick or ban members. Only you can choose who is an admin.'),
+        h('button.btn', { onclick: () => act('role', { role: u.role === 'admin' ? 'member' : 'admin' }, u.role === 'admin' ? `${u.name} is a member again` : `${u.name} is an admin now, and can invite people`) }, icon('shield'), u.role === 'admin' ? 'Make a member again' : 'Make an admin')],
+      !self && isAdmin() && outranks(u) && [h('h3', null, 'Manage'), h('div.line', null,
         h('button.btn', { onclick: () => attempt(async () => { const { code } = await api('POST', `/users/${id}/reset`); d.close(); share('New password link', `Send this to ${u.name}. It works once, for a day, and lets them choose a new password.`, code); }) }, 'New password link'),
         !u.banned && h('button.btn', { onclick: () => act('kick', null, `${u.name} was kicked out`) }, 'Kick'),
         u.banned ? h('button.btn', { onclick: () => act('unban', null, `${u.name} can come back`) }, 'Unban') : h('button.btn.stop', { onclick: async () => { if (await sure(`Ban ${u.name}?`, 'They are signed out and can\'t get back in. Their messages stay.', 'Ban')) act('ban', null, `${u.name} is banned`); } }, 'Ban')), h('p.hint', null, 'Kick signs them out everywhere, and they can sign in again. Ban keeps them out.')]].flat();
@@ -935,6 +946,7 @@ async function invites() {
   let list = (await attempt(() => api('GET', '/invites')))?.invites; if (!list) return;
   const d = sheet('Invite someone', () => [h('form', { style: { display: 'grid', gap: '14px' }, onsubmit: e => { e.preventDefault(); const f = e.target; attempt(async () => { const { code } = await api('POST', '/invites', { uses: +f.uses.value, days: +f.days.value }); d.close(); share('Your invite link', 'Anyone with this link can join until it runs out, so only send it to people you want here.', code); }); } },
     h('label', null, 'How many people can use it', h('select', { name: 'uses' }, [[1, 'Just one'], [5, '5'], [10, '10'], [25, '25']].map(([v, t]) => h('option', { value: v }, t)))), h('label', null, 'It works for', h('select', { name: 'days' }, [[1, '1 day'], [7, '7 days'], [30, '30 days']].map(([v, t]) => h('option', { value: v, selected: v === 7 }, t)))), h('button.btn.zing', null, 'Make a link')),
+    S.me.role === 'owner' && h('p.hint', null, 'Want someone else to invite people too? Once they have joined, choose their name in the list of people, then Make an admin.'),
     list.length > 0 && h('h3', null, 'Links that still work'), ...list.map(i => h('div.line', null, h('span.grow1', null, `${i.uses} left`, h('br'), h('span.hint', null, `until ${new Date(i.expires).toLocaleDateString([], { day: 'numeric', month: 'long' })}`)), h('button.btn', { onclick: () => share('Your invite link', 'Anyone with this link can join until it runs out.', i.code) }, 'Show'), h('button.btn', { onclick: () => attempt(async () => { await api('DELETE', '/invites/' + i.code); list = list.filter(x => x !== i); d.redraw(); }) }, 'Cancel it')))]);
 }
 
@@ -1133,7 +1145,25 @@ async function square(file) { const img = await createImageBitmap(file), n = Mat
 // ---------- Installing and notifications ----------
 const installed = () => !!desktop || !!phone || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
-let offer, sw;
+let offer, sw, webLater = false;   // webLater: chose the browser's own app before joining, so that is offered right after
+/** The app made for this kind of device, if there is one. */
+const ownApp = () => /Android/.test(navigator.userAgent) ? 'Android' : /Windows/.test(navigator.userAgent) ? 'Windows' : null;
+const browserName = () => /Edg/.test(navigator.userAgent) ? 'Edge' : /Firefox/.test(navigator.userAgent) ? 'Firefox' : /SamsungBrowser/.test(navigator.userAgent) ? 'Samsung Internet' : /Chrome/.test(navigator.userAgent) ? 'Chrome' : 'your browser';
+/** The ways to have it on this device: our app first, then the browser's. */
+const ways = (own, web, stay) => [
+  h('button.way', { type: 'button', onclick: own }, icon('download'), h('span', null, h('b', null, `${ownApp()} app`), h('small', null, ownApp() === 'Windows' ? 'Best on a PC. Hotkeys that work inside games, and chat popups. For 64-bit Windows 10 and 11.' : 'Best on a phone. Real notifications, and calls that go on with the screen off. For Android 10 and newer.'))),
+  h('button.way', { type: 'button', onclick: web }, icon('globe'), h('span', null, h('b', null, `Web app, from ${browserName()}`), h('small', null, 'Its own icon and window, with nothing to download. Choose this if the other one doesn\'t work.'))),
+  stay && h('button.btn', { type: 'button', onclick: stay }, 'Just use the browser')].filter(Boolean);
+/** Downloading our app and getting into it. The address can be an invite link, and then they join inside the app. */
+function appSteps(address) {
+  const windows = ownApp() === 'Windows', joining = /#join=/.test(address);
+  const link = h('a.btn.zing', { href: 'https://github.com/jezzabronz/shittalk/releases', target: '_blank', rel: 'noopener noreferrer' }, icon('download'), `Download for ${ownApp()}`);
+  api('GET', windows ? '/windows-app' : '/android-app').then(a => { link.href = a.url; link.append(` (${Math.max(1, Math.round(a.size / 1e6))} MB)`); }, () => { /* the link still leads to the releases */ });
+  const copy = h('button.btn', { type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(address); toast('Copied'); } catch { toast('Select the link and copy it'); } } }, icon('link'), joining ? 'Copy your invite link' : 'Copy the address');
+  return [link, h('ol.steps', null, [windows ? 'Open the download. Windows warns about an unknown publisher: choose More info, then Run anyway.' : 'Open the download. Android asks whether your browser may install apps: allow it.',
+    joining ? 'The app asks for an address. Paste your invite link there.' : 'The app asks for an address. Paste the one below.', joining ? 'Pick your name and password in the app.' : 'Sign in with the same name and password.'].map(s => h('li', null, s))),
+  h('input', { value: address, readOnly: true, 'aria-label': joining ? 'Your invite link' : 'The address', onfocus: e => e.target.select() }), copy];
+}
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); offer = e; tips(); });
 addEventListener('appinstalled', () => { offer = null; tips(); toast('Installed'); });
 /** Always the newest release: the server asks GitHub which that is. */
@@ -1156,7 +1186,11 @@ function androidApp() {
   return [h('h3', null, 'Android app'), h('p.hint', null, 'Real notifications you can answer from, your gallery, sharing from other apps, and calls that go on with the screen off. For Android 10 and newer.'), link,
     h('p.hint', null, 'Open this on your phone. Android asks whether your browser may install apps: allow it. When the app asks for the address, enter ', h('b', null, location.origin), '.')];
 }
-async function install() {
+function install() {
+  if (!ownApp()) return webInstall();
+  let own = false; const d = sheet('How do you want to install it?', () => own ? appSteps(location.origin) : ways(() => { own = true; d.redraw(); }, () => { d.close(); webInstall(); }));
+}
+async function webInstall() {
   if (offer) { offer.prompt(); const { outcome } = await offer.userChoice; offer = null; if (outcome !== 'accepted') later('install'); return tips(); }
   const steps = isIos ? ['Tap the Share button in Safari.', 'Scroll down and tap Add to Home Screen.', 'Tap Add, then open {{app}} from its new icon.'] : /Android/.test(navigator.userAgent) ? ['Open your browser\'s menu.', 'Tap Install or Add to Home screen.'] : /Safari/.test(navigator.userAgent) && !/Chrome|Chromium/.test(navigator.userAgent) ? ['Open the File menu.', 'Choose Add to Dock.'] : ['Look for an install button at the right of the address bar, or in the browser\'s menu.', 'In Firefox, press Ctrl+D to save a bookmark instead, or use Chrome or Edge to install it.'];
   sheet('Install {{app}}', () => [h('p', null, 'It gets its own icon and window, and can show notifications.'), h('ol', { style: { margin: '0', 'padding-left': '22px', display: 'grid', gap: '8px' } }, steps.map(s => h('li', null, s)))]);
@@ -1171,7 +1205,7 @@ async function askPush() { if (await Notification.requestPermission() !== 'grant
 async function unpush() { if (phone) return phone.unpush(); try { const s = await sw?.pushManager.getSubscription(); if (s) { await api('DELETE', '/push', { endpoint: s.endpoint }); await s.unsubscribe(); } } catch { /* signing out anyway */ } }
 function tips() {
   if (!S.me) return; const box = $('#tips'), tip = (text, button, go, key) => box.replaceChildren(h('div.tip', null, h('p', null, text), h('button.btn.zing', { onclick: go }, button), tap('x', 'Not now', () => { later(key); tips(); })));
-  if (!installed() && !wait('install') && (offer || isIos)) tip('Install {{app}} to give it its own icon and window.', isIos ? 'Show me how' : 'Install', install, 'install');
+  if (!installed() && !wait('install') && (offer || isIos || ownApp())) tip('Install {{app}} to give it its own icon and window.', isIos ? 'Show me how' : 'Install', install, 'install');
   else if (canPush() && Notification.permission === 'default' && !wait('push')) tip('Want to know when someone messages you?', 'Turn on notifications', askPush, 'push');
   else box.replaceChildren();
 }
