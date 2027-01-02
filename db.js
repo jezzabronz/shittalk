@@ -63,17 +63,22 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS log (id TEXT PRIMARY KEY, at INTEGER NOT NULL, who INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, what TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS emojis (   -- emoji and stickers of our own
       id TEXT PRIMARY KEY, name TEXT NOT NULL, file TEXT NOT NULL REFERENCES files, user INTEGER NOT NULL REFERENCES users, sticker INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS later (   -- messages waiting for their time. problem says why one couldn't go
+      id TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE, text TEXT NOT NULL, files TEXT NOT NULL DEFAULT '[]', reply INTEGER, at INTEGER NOT NULL, problem TEXT);
+    CREATE TABLE IF NOT EXISTS looks (   -- how somebody dressed up a chat for themselves. The one for everyone is in channels
+      user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, channel INTEGER NOT NULL REFERENCES channels ON DELETE CASCADE, look TEXT NOT NULL, PRIMARY KEY (user, channel));
+    CREATE TABLE IF NOT EXISTS icons (what TEXT PRIMARY KEY, icon TEXT NOT NULL);   -- what: place, c and a channel, or s and a server. icon: a file, or e: and an emoji
     CREATE TABLE IF NOT EXISTS push (
       endpoint TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, keys TEXT NOT NULL);
   `);
   const LATER = {   // columns that came after the first version
-    messages: ['gif TEXT', 'pinned INTEGER', 'thread INTEGER', 'card TEXT', 'remind INTEGER', 'expires INTEGER', 'preview TEXT', 'hook TEXT'],
+    messages: ['gif TEXT', 'pinned INTEGER', 'thread INTEGER', 'card TEXT', 'remind INTEGER', 'expires INTEGER', 'preview TEXT', 'hook TEXT', 'later TEXT'],
     users: ["can TEXT NOT NULL DEFAULT ''", 'status TEXT', 'dnd INTEGER NOT NULL DEFAULT 0', 'quiet TEXT', 'receipts INTEGER NOT NULL DEFAULT 1'],
-    channels: ['private INTEGER NOT NULL DEFAULT 0', 'expire INTEGER NOT NULL DEFAULT 0'],
+    channels: ['private INTEGER NOT NULL DEFAULT 0', 'expire INTEGER NOT NULL DEFAULT 0', 'look TEXT'],
   };
   for (const [t, cols] of Object.entries(LATER)) { const has = db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name); for (const c of cols) if (!has.includes(c.split(' ')[0])) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c}`); }
   db.exec(`CREATE INDEX IF NOT EXISTS messages_thread ON messages (thread) WHERE thread IS NOT NULL; CREATE INDEX IF NOT EXISTS messages_expires ON messages (expires) WHERE expires IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS messages_remind ON messages (remind) WHERE remind IS NOT NULL;`);
+    CREATE INDEX IF NOT EXISTS messages_remind ON messages (remind) WHERE remind IS NOT NULL; CREATE INDEX IF NOT EXISTS messages_later ON messages (later) WHERE later IS NOT NULL;`);
   db.function('low', { deterministic: true }, s => s == null ? '' : String(s).toLowerCase());   // SQLite's own only knows English letters
   const cache = new Map();
   const q = sql => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);

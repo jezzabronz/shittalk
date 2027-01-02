@@ -10,6 +10,8 @@ Chat, voice, video and screen sharing for you and your friends, on your own serv
 - Read receipts, which everyone can turn off for themselves
 - Messages that disappear after a while, and a download of everything you wrote
 - Blocking, reporting, and a list of what admins did
+- Messages you write now and send later, and one page with every picture and file of a chat
+- A colour and a background for each chat, just for you or for everyone, and icons for channels, groups and servers
 - Webhooks, so that other programs can post. See [Webhooks](#webhooks)
 - A mixing deck: two decks, a crossfader, EQ and beat matching, with your own music
 - Record the call, crop it, and post it or put it on the soundboard. Everyone sees when somebody records
@@ -23,7 +25,7 @@ Chat, voice, video and screen sharing for you and your friends, on your own serv
 - A soundboard, with five terrible sounds to start you off
 - A looper in every call: record a beat, layer sounds on it together, and download the mix
 - Background noise removal, push to talk and a microphone test
-- Notifications
+- Notifications, which you can answer from on Android
 - See which devices everyone is on, and whether each is in use, away or in a call
 - A second server that takes over when yours goes down, if you want one
 - An optional [Windows app](desktop/README.md) with hotkeys that work inside games

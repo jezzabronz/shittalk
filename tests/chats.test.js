@@ -1,0 +1,57 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { begin, Person, until, rest } from './servers.js';
+
+Object.assign(process.env, { SWEEP_MS: '100' });
+let all, M, rex, ann, bob, ids, text = 1;
+const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(40)]);
+const call = (p, m, u, b) => p.call(M, m, '/api' + u, b), post = (p, u, b = {}) => call(p, 'POST', u, b), get = (p, u) => call(p, 'GET', u);
+const msg = async (p, t, more, c = text) => { for (;;) { const r = await post(p, `/channels/${c}/messages`, { text: t, ...more }); if (r.status === 429) await rest(500); else return r.message || r; } };   // there is a limit to how fast people can talk
+const wait = (p, f) => until('it arrives', () => p.got.find(f));
+const file = (p, type = 'image/png', body = png) => fetch(M.url + '/api/files?name=a.png', { method: 'POST', headers: { 'x-shittalk': '1', cookie: p.cookies.master, 'content-type': type }, body }).then(r => r.json()).then(r => r.id);
+
+before(async () => {
+  all = await begin(18330); ({ M, rex, ann } = all); bob = new Person();
+  const { code } = await post(rex, '/invites', { uses: 1, days: 1 }); await post(bob, '/join', { code, name: 'Bob', password: 'long enough 3' });
+  ids = Object.fromEntries((await bob.live(M)).users.map(u => [u.name, u.id]));
+});
+after(async () => { bob?.ws?.terminate(); await all?.end(); });
+
+test('every picture and file of a chat', async () => {
+  const { id } = await post(rex, '/channels', { name: 'album', kind: 'text' }); const { DatabaseSync } = await import('node:sqlite'), d = new DatabaseSync(path.join(M.dir, 'shittalk.db')); d.exec('PRAGMA busy_timeout = 3000');   // straight into the database, because there is a limit to how many files people can send
+  for (let i = 0; i < 7; i++) { const m = await msg(rex, 'pictures', {}, id); for (let k = 0; k < 10; k++) d.prepare("INSERT INTO files (id, user, name, type, size, at, message, used) VALUES (?, ?, 'a.png', 'image/png', 1, 1, ?, 'message')").run(`album-picture-${i}-${k}`, ids.Rex, m.id); } d.close();
+  const doc = await file(ann, 'application/pdf'), m = await msg(ann, '', { files: [doc] }, id), list = (q, p = bob) => get(p, `/channels/${id}/files?${q}`), a = await list('kind=media'); assert.equal(a.files.length, 60); assert.equal(a.more, true);
+  const b = await list('kind=media&before=' + a.files.at(-1).message); assert.equal(b.files.length, 10); assert.equal(b.more, false); assert.equal(new Set([...a.files, ...b.files].map(f => f.id)).size, 70, 'none twice, none missing');
+  assert.deepEqual((await list('kind=files')).files.map(f => [f.id, f.message, f.user]), [[doc, m.id, ids.Ann]]); assert.equal((await list('kind=sound')).files.length, 0); assert.equal((await list('kind=toString')).status, 400);
+  await call(rex, 'PATCH', '/channels/' + id, { private: true, people: [] }); assert.equal((await list('kind=media')).status, 404);
+});
+test('messages for later', async () => {
+  const { id: dm } = await post(ann, '/dm', { user: ids.Bob }); await post(ann, `/channels/${dm}/expire`, { seconds: 0 }); const later = (p, b, c = dm) => post(p, `/channels/${c}/later`, b), mine = async p => (await p.live(M)).me.later;
+  for (const b of [{ text: 'x', at: Date.now() - 1 }, { text: 'x', at: Date.now() + 400 * 864e5 }, { text: 'x' }, { text: '', at: Date.now() + 9e5 }]) assert.equal((await later(ann, b)).status, 400);
+  const f = await file(ann), { id } = await later(ann, { text: 'good morning', files: [f], at: Date.now() + 9e5 }); assert.equal((await ann.call(M, 'GET', '/files/' + f)).status, 200); assert.equal((await bob.call(M, 'GET', '/files/' + f)).status, 404, 'not before it is sent');
+  assert.equal((await mine(ann))[0].files[0].id, f); assert.equal((await mine(bob)).length, 0); for (const [w, u, b] of [['PATCH', '', { text: 'mine now' }], ['DELETE', ''], ['POST', '/now', {}]]) assert.equal((await call(bob, w, `/later/${id}${u}`, b)).status, 404);
+  const { message: unseen } = await post(bob, `/channels/${dm}/messages`, { text: 'are you there' }); assert.ok(unseen); const before = (await ann.live(M)).unread[dm]; assert.ok(before > 0);
+  bob.got.length = 0; await call(ann, 'PATCH', '/later/' + id, { at: Date.now() + 400 }); const got = (await wait(bob, x => x.message?.text === 'good morning')).message; assert.equal(got.files[0].id, f); assert.equal((await bob.call(M, 'GET', '/files/' + f)).status, 200);
+  assert.equal((await mine(ann)).length, 0); assert.equal((await ann.live(M)).unread[dm], before, 'what she hasn\'t seen stays unread'); await rest(300); assert.equal(M.peek("SELECT 1 FROM messages WHERE text = 'good morning'").length, 1, 'once');
+  await later(ann, { text: 'never', at: Date.now() + 300 }); await post(bob, '/blocks', { user: ids.Ann, on: true }); await wait(ann, x => x.t === 'late'); const [stuck] = await mine(ann); assert.match(stuck.problem, /delivered/); assert.equal((await post(ann, `/later/${stuck.id}/now`)).status, 400);
+  await post(bob, '/blocks', { user: ids.Ann, on: false }); assert.equal((await post(ann, `/later/${stuck.id}/now`)).status, 200); assert.equal((await mine(ann)).length, 0);
+  const g = await file(ann), z = await later(ann, { text: '', files: [g], at: Date.now() + 9e5 }); await call(ann, 'DELETE', '/later/' + z.id); await rest(50); assert.ok(!fs.existsSync(path.join(M.dir, 'files', g)), 'its file goes too');
+  await later(bob, { text: 'nobody', at: Date.now() + 9e5 }, text); assert.match((await ann.call(M, 'GET', '/api/channels/' + text + '/messages')).data.toString(), /^(?!.*nobody)/);
+});
+test('how a chat looks, for one or for all', async () => {
+  const { id: dm } = await post(ann, '/dm', { user: ids.Bob }), look = (p, l, everyone, c = dm) => post(p, `/channels/${c}/look`, { look: l, everyone }), pic = await file(ann), there = f => fs.existsSync(path.join(M.dir, 'files', f)), sees = async (p, f) => (await p.call(M, 'GET', '/files/' + f)).status;
+  assert.equal((await look(ann, { hue: 215, pic, shade: 50, blur: 999, junk: 'x' })).status, 200); assert.deepEqual((await ann.live(M)).me.looks[dm], { hue: 215, pic, shade: 50, blur: 0 }); assert.equal(await sees(bob, pic), 404, 'hers alone'); assert.deepEqual((await bob.live(M)).me.looks, {});
+  assert.equal((await look(ann, { hue: 215, pic }, true)).status, 200); assert.equal((await bob.live(M)).channels.find(c => c.id === dm).look.pic, pic); assert.equal(await sees(bob, pic), 200); assert.equal(await sees(rex, pic), 404, 'not for who isn\'t in it'); assert.ok(!(dm in (await ann.live(M)).me.looks));
+  assert.equal((await look(bob, { pic, hue: 1 })).status, 200, 'the same picture, for himself'); await look(ann, null, true); await rest(50); assert.ok(there(pic), 'he still uses it'); await look(bob, null); await rest(50); assert.ok(!there(pic));
+  assert.equal((await look(bob, { hue: 5 }, true, text)).status, 403); assert.equal((await look(bob, { pic: await file(bob, 'application/pdf') })).status, 400); assert.equal((await look(bob, { pic: await file(ann) })).status, 400, 'not somebody else\'s'); await look(bob, { back: 'url(x)', hue: 9999 }); assert.deepEqual((await bob.live(M)).me.looks[dm], {});
+});
+test('icons', async () => {
+  const set = (p, what, b) => post(p, '/icons/' + what, b), f = await file(rex), { id } = await post(rex, '/channels', { name: 'hidden', kind: 'text', private: true, people: [] });
+  assert.equal((await set(rex, 'c' + id, { file: f })).status, 200); assert.equal((await rex.live(M)).icons['c' + id], f); assert.ok(!('c' + id in (await bob.live(M)).icons)); assert.equal((await bob.call(M, 'GET', '/files/' + f)).status, 404);
+  for (const w of ['c' + text, 'place', 's0']) { assert.equal((await set(bob, w, { emoji: '🐶' })).status, 403, w); assert.equal((await set(rex, w, { emoji: '🐶' })).status, 200, w); } assert.equal((await bob.live(M)).icons.s0, 'e:🐶'); for (const w of ['s99', 'x1', 'c0']) assert.notEqual((await set(rex, w, { emoji: '🐶' })).status, 200, w);
+  await post(ann, '/emojis', { name: 'party', file: await file(ann) }); const { id: g } = await post(ann, '/groups', { users: [ids.Bob, ids.Rex], name: 'Us' }); assert.equal((await set(bob, 'c' + g, { emoji: ':party:' })).status, 200); const { id: dm } = await post(ann, '/dm', { user: ids.Bob }); assert.equal((await set(ann, 'c' + dm, { emoji: '🐶' })).status, 400); assert.equal((await set(ann, 'c' + g, { emoji: 'words' })).status, 400);
+  await call(rex, 'DELETE', '/channels/' + id); await rest(50); assert.ok(!fs.existsSync(path.join(M.dir, 'files', f))); assert.ok(!('c' + id in (await rex.live(M)).icons)); await set(rex, 'place', {}); assert.ok(!('place' in (await rex.live(M)).icons));
+});
+test('nothing crashed', () => all.calm());

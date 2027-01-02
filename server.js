@@ -107,7 +107,7 @@ const mayEnter = (u, c) => !!c && (c.kind !== 'dm' ? !c.private || u.role === 'o
 const enter = (u, id) => { const c = channel(id); return mayEnter(u, c) ? c : no(404, 'That channel doesn\'t exist'); };
 /** The same in SQL: c is a channel, and ?1 the person. */
 const SEES = "(c.kind != 'dm' AND (c.private = 0 OR (SELECT role FROM users WHERE id = ?1) = 'owner') OR c.a = ?1 OR c.b = ?1 OR c.id IN (SELECT channel FROM members WHERE user = ?1))";
-const channelView = c => ({ id: c.id, name: c.name, kind: c.kind, pos: c.pos, ...(c.expire && { expire: c.expire }), ...(c.private && { private: true, people: db.all('SELECT user FROM members WHERE channel = ?', c.id).map(x => x.user) }), ...(c.kind === 'dm' && { with: peopleIn(c), group: isGroup(c) }) });
+const channelView = c => ({ id: c.id, name: c.name, kind: c.kind, pos: c.pos, ...(c.expire && { expire: c.expire }), ...(c.look && { look: JSON.parse(c.look) }), ...(c.private && { private: true, people: db.all('SELECT user FROM members WHERE channel = ?', c.id).map(x => x.user) }), ...(c.kind === 'dm' && { with: peopleIn(c), group: isGroup(c) }) });
 const channelsFor = u => db.all(`SELECT c.* FROM channels c WHERE ${SEES} ORDER BY c.pos, c.id`, u.id).map(channelView);
 // Sounds that stay online have negative numbers.
 const sounds = () => [...db.all('SELECT id, name, emoji, file, user FROM sounds'), ...db.all('SELECT -id id, name, emoji, url, credit, user FROM links')].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
@@ -204,12 +204,12 @@ async function push(user, note, seconds = DAY / 1000) {
   }
 }
 const mentions = (text, name) => text.toLowerCase().split(/[^\p{L}\p{N}_.@-]+/u).some(w => [`@${name.toLowerCase()}`, '@everyone'].includes(w.replace(/[.-]+$/, '')));
-function notify(c, from, text, filesCount, gif, { only, as } = {}) {
+function notify(c, from, text, filesCount, gif, { only, as, thread } = {}) {
   const looking = new Set([...conns].filter(x => x.visible).map(x => x.user.id));
   const from_ = as || from.name; for (const u of db.all('SELECT * FROM users WHERE banned = 0 AND id != ?', as ? 0 : from.id)) {
     const named = mentions(text, u.name); if (!mayEnter(u, c) || looking.has(u.id) || u.notify === 'none' || only && !only.includes(u.id) && !named || social.hushed(u, c, as ? null : from.id, named)) continue;
     if (u.notify === 'mentions' && c.kind !== 'dm' && !named) continue;
-    push(u.id, { title: isGroup(c) ? `${from_} in ${c.name || 'a group'}` : c.kind === 'dm' ? from_ : `${from_} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id, from: from_, face: as ? '' : from.avatar || '', hue: from.hue, ...(c.kind !== 'dm' && { room: c.name }) });
+    push(u.id, { title: thread ? `${from_}, in a thread` : isGroup(c) ? `${from_} in ${c.name || 'a group'}` : c.kind === 'dm' ? from_ : `${from_} in #${c.name}`, body: text.slice(0, 180) || (gif ? 'Sent a GIF' : filesCount > 1 ? `${filesCount} files` : 'Sent a file'), channel: c.id, tag: 'c' + c.id, ...(thread && { thread }), from: from_, face: as ? '' : from.avatar || '', hue: from.hue, ...(c.kind !== 'dm' && { room: c.name }) });
   }
 }
 
@@ -390,7 +390,7 @@ on('PATCH', '/api/servers/:id', ({ me, args, body }) => { owner(me); onMaster();
   if (body.name !== undefined) { if (!cluster.manage.rename(id, serverName(body.name, id))) no(404, 'Not found'); } else cluster.manage.move(id, body.by < 0 ? -1 : 1);
   return { ok: true };
 });
-on('DELETE', '/api/servers/:id', ({ me, args }) => { owner(me); onMaster(); cluster.manage.remove(int(args[0])); return { ok: true }; });
+on('DELETE', '/api/servers/:id', ({ me, args }) => { owner(me); onMaster(); cluster.manage.remove(int(args[0])); social.bare('s' + int(args[0])); return { ok: true }; });
 const web = u => { try { return new URL(u).protocol === 'https:' || PLAIN; } catch { return false; } }, PLAIN = process.env.SERVERS_OVER_HTTP === '1';
 
 // Channels
@@ -433,7 +433,7 @@ function wipe(c) {
   const files = db.all('SELECT f.id FROM files f JOIN messages m ON m.id = f.message WHERE m.channel = ?', c.id);
   clearPads(c.id); const music = db.all('SELECT file FROM tracks WHERE channel = ?', c.id); db.run('DELETE FROM tracks WHERE channel = ?', c.id); music.forEach(t => forget(t.file)); mixing.delete(c.id);
   files.forEach(f => forget(f.id));
-  db.run('DELETE FROM channels WHERE id = ?', c.id);
+  db.run('DELETE FROM channels WHERE id = ?', c.id); social.bare('c' + c.id);
   for (const x of conns) if (x.voice?.channel === c.id) x.voice = null;
   livekit('DeleteRoom', room(c.id), {}).catch(() => {});
   tellChannels(); tellVoices();
@@ -525,23 +525,26 @@ on('POST', '/api/channels/:id/messages', ({ me, args, body }) => {
   if (posts.hit('u' + me.id)) no(429, 'Slow down a little');
   const files = Array.isArray(body.files) ? body.files.slice(0, 10) : [], gif = body.sticker ? social.stickerOf(body.sticker) : gifOf(body.gif), made = social.cardOf(body.card);
   const text = str(body.text ?? '', 4000, 'The message', files.length || gif || made ? 0 : 1);
-  if (c.kind === 'dm' && !isGroup(c)) { const them = member(c.a === me.id ? c.b : c.a); if (them.banned) no(403, 'They are no longer here'); if (social.apart(me.id, them.id)) no(403, 'This message can\'t be delivered'); }
+  reach(me, c);
   if (body.reply && message(body.reply).channel !== c.id) no(400, 'You can only reply in the same channel');
   return { message: post(c, me, { text, files, gif, reply: body.reply, thread: body.thread ? social.rootOf(body.thread, c) : null, ...made }) };
 });
-/** Puts a message in a channel, and tells whoever should know. */
-function post(c, me, { text, files = [], gif = null, reply, thread, card = null, remind = null, hook = null }) {
+/** In a chat of two, the other has to be there and want to hear from you. */
+function reach(me, c) { if (c.kind !== 'dm' || isGroup(c)) return; const them = member(c.a === me.id ? c.b : c.a); if (them.banned) no(403, 'They are no longer here'); if (social.apart(me.id, them.id)) no(403, 'This message can\'t be delivered'); }
+/** Puts a message in a channel, and tells whoever should know. later is set when it waited for its time: whoever wrote it may not be looking now, so nothing counts as read. */
+function post(c, me, { text, files = [], gif = null, reply, thread, card = null, remind = null, hook = null, later = null }) {
   const id = db.tx(() => {
+    if (later) { db.run('DELETE FROM later WHERE id = ?', later); files.forEach(f => db.run("UPDATE files SET used = NULL WHERE id = ? AND used = 'later'", f)); }
     files.forEach(f => own(me, f, 'message'));
-    const at = Date.now(), id = Number(db.run('INSERT INTO messages (channel, user, text, reply, at, gif, thread, card, remind, expires, hook) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', c.id, me.id, text, reply || null, at, gif, thread?.id ?? null, card, remind, c.expire ? at + c.expire * 1000 : null, hook).lastInsertRowid);
+    const at = Date.now(), id = Number(db.run('INSERT INTO messages (channel, user, text, reply, at, gif, thread, card, remind, expires, hook, later) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', c.id, me.id, text, reply || null, at, gif, thread?.id ?? null, card, remind, c.expire ? at + c.expire * 1000 : null, hook, later).lastInsertRowid);
     files.forEach(f => db.run('UPDATE files SET message = ? WHERE id = ?', id, f));
-    if (!hook && !thread) markRead(me.id, c.id, id);
+    if (!hook && !thread && !later) markRead(me.id, c.id, id);
     return id;
   });
   const m = messageViews([message(id)])[0], only = thread ? social.inThread(thread) : undefined;
   tell({ t: 'message', message: m, ...(only && { to: only }) }, audience(c));
-  if (thread) tell({ t: 'changed', message: messageViews([message(thread.id)])[0] }, audience(c)); else if (!hook) social.tellSeen(me, c, id);
-  notify(c, me, text || (card ? JSON.parse(card).title : ''), files.length, gif, { only, as: hook });
+  if (thread) tell({ t: 'changed', message: messageViews([message(thread.id)])[0] }, audience(c)); else if (!hook && !later) social.tellSeen(me, c, id);
+  notify(c, me, text || (card ? JSON.parse(card).title : ''), files.length, gif, { only, as: hook, thread: thread?.id });
   social.look(id); return m;
 }
 on('PATCH', '/api/messages/:id', ({ me, args, body }) => {
@@ -613,7 +616,7 @@ function sweepParts() {
 }
 function download(req, res, me, id) {
   const f = db.get('SELECT f.*, COALESCE(m.channel, p.channel, k.channel) channel FROM files f LEFT JOIN messages m ON m.id = f.message LEFT JOIN pads p ON p.file = f.id LEFT JOIN tracks k ON k.file = f.id WHERE f.id = ?', id);
-  if (!f || (f.channel ? !mayEnter(me, channel(f.channel)) : !f.used && f.user !== me.id)) no(404, 'That file is gone');
+  if (!f || (f.channel ? !mayEnter(me, channel(f.channel)) : (!f.used || f.used === 'later') && f.user !== me.id) || ['look', 'icon'].includes(f.used) && !social.maySee(me, f)) no(404, 'That file is gone');
   if (!cluster.exists(f)) no(404, 'That file hasn\'t been copied to this server yet');
   const head = {
     'content-type': f.type, 'cache-control': 'private, max-age=31536000, immutable', 'accept-ranges': 'bytes', 'content-security-policy': "default-src 'none'; sandbox",
@@ -933,7 +936,7 @@ function connected(ws, me, phone, ua) {
 function readyFor(c) {
   const me = bySession(c.session) || c.user;
   return {
-    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), ...social.mine(me) }, emojis: social.emojis(), reports: social.reports(me), previews: db.setting('previews') !== '0', users: users(), ...presence(), channels: channelsFor(me), unread: unread(me),
+    t: 'ready', app: APP, version: VERSION, place: place(), me: { ...userView(me), ...social.mine(me) }, emojis: social.emojis(), icons: social.icons(me), reports: social.reports(me), previews: db.setting('previews') !== '0', users: users(), ...presence(), channels: channelsFor(me), unread: unread(me),
     sounds: sounds(), voices: voices().filter(v => mayEnter(me, channel(v.channel))), gifKey: db.setting('gif_key') || '', webSounds: !!db.setting('sound_key'), pushKey: vapid.publicKey, maxFile: MAX_FILE, maxSound: MAX_SOUND,
     pass: passFor(c.session), servers: cluster.view(),
   };
@@ -1006,6 +1009,7 @@ function tidy() {
   if (!cluster.leading) return;
   sweepParts();
   for (const f of db.all('SELECT id FROM files WHERE message IS NULL AND (used IS NULL OR used = ?) AND at < ?', 'message', Date.now() - DAY)) forget(f.id);
+  social.orphans();
   db.run('DELETE FROM sessions WHERE seen < ?', Date.now() - 60 * DAY);
   db.run('DELETE FROM invites WHERE uses < 1 OR expires < ?', Date.now());
 }
@@ -1025,7 +1029,7 @@ if (command === 'reset') {
   process.exit(u ? 0 : 1);
 }
 
-const social = makeSocial({ db, on, no, str, int, enter, message, channel, tell, audience, conns, send, tellUsers, refresh, may, member, mayEnter, peopleIn, push, own, forget, filePath, leading: () => cluster.leading, messageViews, post, tellChannels, emoji, SAFE });
+const social = makeSocial({ db, on, no, str, int, enter, message, channel, tell, audience, conns, send, tellUsers, refresh, may, member, mayEnter, peopleIn, push, own, forget, filePath, leading: () => cluster.leading, messageViews, post, reach, posts, isGroup, owner, onMaster, servers: () => cluster.view().list, tellChannels, emoji, SAFE });
 
 // ---------- The master and its slaves ----------
 db.moved = () => Object.assign(new Oops(503, 'Another server is in charge right now'), { leader: cluster.leader });

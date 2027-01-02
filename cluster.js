@@ -12,7 +12,7 @@ import { Transform } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { token, hash } from './auth.js';
 
-const TABLES = { settings: ['key'], users: ['id'], slaves: ['id'], channels: ['id'], members: ['channel', 'user'], messages: ['id'], sessions: ['hash'], invites: ['code'], files: ['id'], reactions: ['message', 'user', 'emoji'], reads: ['user', 'channel'], tracks: ['id'], decks: ['channel'], links: ['id'], sounds: ['id'], loops: ['channel'], pads: ['id'], push: ['endpoint'], votes: ['message', 'user', 'choice'], mutes: ['user', 'channel'], blocks: ['user', 'other'], hooks: ['id'], reports: ['id'], log: ['id'], emojis: ['id'] };
+const TABLES = { settings: ['key'], users: ['id'], slaves: ['id'], channels: ['id'], members: ['channel', 'user'], messages: ['id'], sessions: ['hash'], invites: ['code'], files: ['id'], reactions: ['message', 'user', 'emoji'], reads: ['user', 'channel'], tracks: ['id'], decks: ['channel'], links: ['id'], sounds: ['id'], loops: ['channel'], pads: ['id'], push: ['endpoint'], votes: ['message', 'user', 'choice'], mutes: ['user', 'channel'], blocks: ['user', 'other'], hooks: ['id'], reports: ['id'], log: ['id'], emojis: ['id'], later: ['id'], looks: ['user', 'channel'], icons: ['what'] };
 const UNIQUE = { users: ['name'], channels: ['a', 'b'], links: ['url'], pads: ['channel', 'slot'] };
 const OWN = "'livekit_key', 'livekit_secret'";   // each server has its own call server
 const NEVER_BACK = new Set(['vapid', 'pass_secret']);

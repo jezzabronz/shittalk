@@ -8,7 +8,7 @@ const MAY = { invite: 'invite people', channels: 'change channels', messages: 'd
 const TIMES = [0, 3600, 86_400, 604_800, 2_592_000], MINUTE = 60_000;
 
 export function makeSocial(x) {
-  const { db, on, no, str, int, enter, message, channel, tell, audience, conns, send, tellUsers, refresh, may, member, mayEnter, peopleIn, push, own, forget, filePath, leading, messageViews, post, tellChannels, SAFE } = x;
+  const { db, on, no, str, int, enter, message, channel, tell, audience, conns, send, tellUsers, refresh, may, member, mayEnter, peopleIn, push, own, forget, filePath, leading, messageViews, post, reach, posts, isGroup, owner, onMaster, servers, tellChannels, SAFE } = x;
   const calls = limiter(30, MINUTE), fast = limiter(40, 10_000), exports = limiter(3, 10 * MINUTE), tries = limiter(60, MINUTE);
   const json = s => { try { return JSON.parse(s); } catch { return null; } };
   const show = m => tell({ t: 'changed', message: messageViews([message(m.id)])[0] }, audience(channel(m.channel)));
@@ -27,7 +27,7 @@ export function makeSocial(x) {
     return q.from < q.to ? now >= q.from && now < q.to : now >= q.from || now < q.to;
   };
   s.view = u => { const st = json(u.status); return { dnd: s.busy(u), can: u.can ? u.can.split(',') : [], status: st && (!st.until || st.until > Date.now()) ? st : null }; };
-  s.mine = u => ({ notify: u.notify, dndUntil: u.dnd, quiet: json(u.quiet), receipts: !!u.receipts, blocks: db.all('SELECT other FROM blocks WHERE user = ?', u.id).map(b => b.other), mutes: mutes(u.id) });
+  s.mine = u => ({ notify: u.notify, dndUntil: u.dnd, quiet: json(u.quiet), receipts: !!u.receipts, blocks: db.all('SELECT other FROM blocks WHERE user = ?', u.id).map(b => b.other), mutes: mutes(u.id), later: queued(u.id), looks: Object.fromEntries(db.all('SELECT channel, look FROM looks WHERE user = ?', u.id).map(l => [l.channel, json(l.look)])) });
   const until = v => { const n = Math.trunc(+v || 0); return n > Date.now() && n < Date.now() + 366 * 1440 * MINUTE ? n : 0; };
   s.change = (me, b) => {
     if (b.status !== undefined) {
@@ -122,7 +122,7 @@ export function makeSocial(x) {
   });
   s.sweep = () => {
     if (!leading()) return;
-    try { for (const m of db.all('SELECT * FROM messages WHERE expires <= ? LIMIT 500', Date.now())) if (db.get('SELECT 1 FROM messages WHERE id = ?', m.id)) s.remove(m); remind(); } catch (e) { console.error('sweeping:', e.message); }
+    try { for (const m of db.all('SELECT * FROM messages WHERE expires <= ? LIMIT 500', Date.now())) if (db.get('SELECT 1 FROM messages WHERE id = ?', m.id)) s.remove(m); remind(); goOut(); } catch (e) { console.error('sweeping:', e.message); }
   };
   setInterval(s.sweep, +(process.env.SWEEP_MS || 10_000)).unref();
 
@@ -191,6 +191,85 @@ export function makeSocial(x) {
   };
   s.unlook = id => { db.all("SELECT id FROM files WHERE message = ? AND used = 'preview'", id).forEach(f => forget(f.id)); db.run('UPDATE messages SET preview = NULL WHERE id = ?', id); };
 
+  // ---------- Messages for later ----------
+  const fileRows = ids => ids.map(i => db.get('SELECT id, name, type, size FROM files WHERE id = ?', i)).filter(Boolean), YEAR = 366 * 1440 * MINUTE;
+  const queued = id => db.all('SELECT * FROM later WHERE user = ? ORDER BY at', id).map(l => ({ id: l.id, channel: l.channel, text: l.text, at: l.at, files: fileRows(json(l.files) || []), ...(l.problem && { problem: l.problem }) }));
+  const moment = v => Number.isSafeInteger(v) && v > Date.now() && v < Date.now() + YEAR ? v : no(400, 'Choose a time in the future, within a year');
+  const wait = (me, id) => db.get('SELECT * FROM later WHERE id = ? AND user = ?', id, me.id) || no(404, 'That message is not waiting any more');
+  on('POST', '/api/channels/:id/later', ({ me, args, body }) => {
+    const c = enter(me, args[0]); if (posts.hit('u' + me.id)) no(429, 'Slow down a little'); reach(me, c);
+    const files = Array.isArray(body.files) ? [...new Set(body.files.slice(0, 10).map(String))] : [], text = str(body.text ?? '', 4000, 'The message', files.length ? 0 : 1), at = moment(body.at);
+    if (body.reply && message(body.reply).channel !== c.id) no(400, 'You can only reply in the same channel'); if (db.get('SELECT COUNT(*) n FROM later WHERE user = ?', me.id).n >= 50) no(400, 'You already have 50 messages waiting');
+    const id = token(9); db.tx(() => { files.forEach(f => own(me, f, 'later')); db.run('INSERT INTO later (id, user, channel, text, files, reply, at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, me.id, c.id, text, JSON.stringify(files), body.reply || null, at); });
+    s.tellMine(me.id); return { id };
+  });
+  on('PATCH', '/api/later/:id', ({ me, args, body }) => {
+    const l = wait(me, args[0]), text = body.text === undefined ? l.text : str(body.text, 4000, 'The message', l.files === '[]' ? 1 : 0), at = body.at === undefined ? l.at : moment(body.at);
+    db.run('UPDATE later SET text = ?, at = ?, problem = ? WHERE id = ?', text, at, body.at === undefined ? l.problem : null, l.id); s.tellMine(me.id); return { ok: true };
+  });
+  on('DELETE', '/api/later/:id', ({ me, args }) => { db.run('DELETE FROM later WHERE id = ?', wait(me, args[0]).id); s.orphans(); s.tellMine(me.id); return { ok: true }; });
+  on('POST', '/api/later/:id/now', ({ me, args }) => { const l = wait(me, args[0]); if (posts.hit('u' + me.id)) no(429, 'Slow down a little'); const why = sendOff(l); s.tellMine(me.id); return why ? no(400, why) : { ok: true }; });
+  /** Sends one. If that can't be done, it stays, and says why. */
+  function sendOff(l) {
+    const u = db.get('SELECT * FROM users WHERE id = ?', l.user), c = channel(l.channel);
+    try { if (u.banned || !mayEnter(u, c)) no(403, 'You are no longer in that chat'); reach(u, c); post(c, u, { text: l.text, files: json(l.files) || [], reply: l.reply, later: l.id }); }
+    catch (e) { if (!db.get('SELECT 1 FROM later WHERE id = ?', l.id)) { console.error('after sending:', e.message); return; } const ours = Number.isInteger(e.code); if (!ours) console.error('sending later:', e); const why = ours ? e.message : 'Something went wrong'; db.run('UPDATE later SET problem = ? WHERE id = ?', why, l.id); return why; }
+  }
+  function goOut() {
+    // Two servers that couldn't see each other may both have sent one. Then the first stays, with whatever belongs to it.
+    for (const d of db.all('SELECT MIN(id) keep, later FROM messages WHERE later IS NOT NULL GROUP BY later HAVING COUNT(*) > 1')) for (const m of db.all('SELECT * FROM messages WHERE later = ? AND id != ?', d.later, d.keep)) { db.run('UPDATE files SET message = ? WHERE message = ?', d.keep, m.id); db.run('UPDATE messages SET thread = ? WHERE thread = ?', d.keep, m.id); db.run('UPDATE messages SET reply = ? WHERE reply = ?', d.keep, m.id); s.remove(m); show({ ...m, id: d.keep }); }
+    for (const l of db.all('SELECT * FROM later WHERE at <= ? AND problem IS NULL ORDER BY at LIMIT 50', Date.now())) {
+      const why = sendOff(l); s.tellMine(l.user); if (!why) continue;
+      toUser(l.user, { t: 'late', channel: l.channel, why }); push(l.user, { title: 'A message for later was not sent', body: why, channel: l.channel, tag: 'l' + l.id }, 86_400);
+    }
+  }
+
+  // ---------- How a chat looks ----------
+  const PATTERNS = ['', 'glow', 'dots', 'squares'];
+  const looksWith = pic => [db.all("SELECT user FROM looks WHERE json_extract(look, '$.pic') = ?", pic), db.all("SELECT * FROM channels WHERE json_extract(look, '$.pic') = ?", pic)];
+  s.maySee = (me, f) => { if (f.used === 'icon') return f.user === me.id || db.all('SELECT what FROM icons WHERE icon = ?', f.id).some(i => iconFor(me, i.what)); const [own, shared] = looksWith(f.id); return f.user === me.id || own.some(l => l.user === me.id) || shared.some(c => mayEnter(me, c)); };
+  /** Takes away pictures no chat uses any more, and files of messages that won't be sent. */
+  s.orphans = () => { for (const f of db.all(`SELECT id FROM files f WHERE message IS NULL AND (used = 'look' AND NOT EXISTS (SELECT 1 FROM looks WHERE json_extract(look, '$.pic') = f.id) AND NOT EXISTS (SELECT 1 FROM channels WHERE json_extract(look, '$.pic') = f.id)
+    OR used = 'icon' AND NOT EXISTS (SELECT 1 FROM icons WHERE icon = f.id) OR used = 'later' AND NOT EXISTS (SELECT 1 FROM later l, json_each(l.files) e WHERE e.value = f.id))`)) forget(f.id); };
+  on('POST', '/api/channels/:id/look', ({ me, args, body }) => {
+    const c = enter(me, args[0]), all = !!body.everyone, b = body.look; if (fast.hit('l' + me.id)) no(429, 'Slow down a little'); if (all && c.kind !== 'dm') may(me, 'channels'); let look = null;
+    if (b) {
+      const mine = json(db.get('SELECT look FROM looks WHERE user = ? AND channel = ?', me.id, c.id)?.look), part = (v, max, usual) => Number.isInteger(v) && v >= 0 && v <= max ? v : usual; look = {};
+      if (Number.isInteger(b.hue) && b.hue >= 0 && b.hue < 360) look.hue = b.hue;
+      if (b.pic) { look.pic = String(b.pic); look.shade = part(b.shade, 90, 30); look.blur = part(b.blur, 20, 0); if (![mine?.pic, json(c.look)?.pic].includes(look.pic)) own(me, look.pic, 'look', /^image\//, 10_485_760); } else if (PATTERNS.includes(b.back) && b.back) look.back = b.back;
+    }
+    const kept = look && JSON.stringify(look);
+    if (all) { db.run('UPDATE channels SET look = ? WHERE id = ?', kept, c.id); if (look) db.run('DELETE FROM looks WHERE user = ? AND channel = ?', me.id, c.id); if (c.kind !== 'dm') s.log(me, `changed how ${c.name} looks for everyone`); }
+    else if (look) db.run('INSERT INTO looks (user, channel, look) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET look = excluded.look', me.id, c.id, kept); else db.run('DELETE FROM looks WHERE user = ? AND channel = ?', me.id, c.id);
+    s.orphans(); s.tellMine(me.id); if (all) tellChannels(); return { ok: true };
+  });
+
+  // ---------- Icons for channels, groups, servers and the whole place ----------
+  const iconFor = (me, what) => what[0] !== 'c' || mayEnter(me, channel(what.slice(1)));
+  s.icons = me => Object.fromEntries(db.all('SELECT what, icon FROM icons').filter(i => iconFor(me, i.what)).map(i => [i.what, i.icon]));
+  const tellIcons = () => { for (const c of conns) send(c, { t: 'icons', icons: s.icons(c.user) }); };
+  /** For something that is gone. The next channel may get its number. */
+  s.bare = what => { if (db.run('DELETE FROM icons WHERE what = ?', what).changes) tellIcons(); s.orphans(); };
+  on('POST', '/api/icons/:what', ({ me, args: [what], body }) => {
+    const [, kind, id] = /^(c|s)(\d{1,9})$/.exec(what) || []; if (fast.hit('i' + me.id)) no(429, 'Slow down a little'); let name = 'this place';
+    if (what === 'place') may(me, 'place');
+    else if (kind === 's') { owner(me); onMaster(); name = 'the server ' + (servers().find(x => x.id === +id) || no(404, 'Not found')).name; }
+    else if (kind === 'c') { const c = enter(me, id); what = 'c' + c.id; name = c.name; if (c.kind === 'dm') { if (!isGroup(c)) no(400, 'A chat of two shows the other person'); } else may(me, 'channels'); }
+    else no(404, 'Not found'); if (kind === 's') what = 's' + +id;
+    const icon = body.file ? String(body.file) : body.emoji ? 'e:' + x.emoji(body.emoji) : null; if (body.file) own(me, icon, 'icon', /^image\//, 2_097_152);
+    if (icon) db.run('INSERT INTO icons (what, icon) VALUES (?, ?) ON CONFLICT DO UPDATE SET icon = excluded.icon', what, icon); else db.run('DELETE FROM icons WHERE what = ?', what);
+    s.orphans(); tellIcons(); if (kind !== 'c' || channel(id).kind !== 'dm') s.log(me, `changed the icon of ${name}`); return { ok: true };
+  });
+
+  // ---------- Every picture and file of a chat ----------
+  const KINDS = { media: "(f.type LIKE 'image/%' OR f.type LIKE 'video/%')", sound: "f.type LIKE 'audio/%'", files: "f.type NOT LIKE 'image/%' AND f.type NOT LIKE 'video/%' AND f.type NOT LIKE 'audio/%'" };
+  on('GET', '/api/channels/:id/files', ({ me, args, query }) => {
+    const c = enter(me, args[0]), kind = Object.hasOwn(KINDS, query.get('kind')) ? KINDS[query.get('kind')] : no(400, 'Choose what to look for'), before = query.get('before') ? int(query.get('before')) : Number.MAX_SAFE_INTEGER;
+    let rows = db.all(`SELECT f.id, f.name, f.type, f.size, m.id message, m.thread, m.user, m.at, m.hook FROM files f JOIN messages m ON m.id = f.message WHERE m.channel = ? AND m.id < ? AND f.used IS NOT 'preview' AND ${kind} ORDER BY m.id DESC, f.rowid LIMIT 61`, c.id, before);
+    const more = rows.length > 60; if (more) { const last = rows.at(-1).message; rows = rows.filter(r => r.message !== last); }   // a message's files stay together
+    return { more, files: rows };
+  });
+
   // ---------- Your data ----------
   s.export = async (res, me) => {
     if (exports.hit('u' + me.id)) no(429, 'You just did that. Wait 10 minutes.');
@@ -198,7 +277,7 @@ export function makeSocial(x) {
     const files = [], left = []; let total = 0;
     for (const f of db.all("SELECT * FROM files WHERE user = ? AND used IS NOT 'preview' ORDER BY at", me.id)) { const file = `files/${f.id.slice(0, 8)}-${f.name.replace(/[^\p{L}\p{N}._ -]/gu, '_').slice(-80)}`; if (total + f.size > 3.5e9 || files.length > 60_000 || !fs.existsSync(filePath(f.id))) { left.push(f.name); continue; } total += f.size; files.push({ name: file, path: filePath(f.id), message: f.message }); }
     const messages = db.all('SELECT * FROM messages WHERE user = ? AND hook IS NULL ORDER BY id', me.id).map(m => { if (!names.has(m.channel)) names.set(m.channel, name(channel(m.channel))); return { in: names.get(m.channel), at: when(m.at), text: m.text, edited: when(m.edited) || undefined, poll_or_event: json(m.card) || undefined, gif: json(m.gif)?.url, files: files.filter(f => f.message === m.id).map(f => f.name) }; });
-    const data = { name: me.name, role: me.role, joined: when(me.created), status: json(me.status), messages, reactions: db.all('SELECT r.emoji, r.message FROM reactions r WHERE r.user = ?', me.id), votes: db.all('SELECT message, choice FROM votes WHERE user = ?', me.id), files_left_out: left };
+    const data = { name: me.name, role: me.role, joined: when(me.created), status: json(me.status), messages, reactions: db.all('SELECT r.emoji, r.message FROM reactions r WHERE r.user = ?', me.id), votes: db.all('SELECT message, choice FROM votes WHERE user = ?', me.id), waiting_to_be_sent: queued(me.id).map(l => ({ in: name(channel(l.channel)), at: when(l.at), text: l.text, files: l.files.map(f => f.name) })), files_left_out: left };
     res.writeHead(200, { ...SAFE, 'content-type': 'application/zip', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="my-data.zip"` }); await sendZip(res, [{ name: 'my-data.json', body: Buffer.from(JSON.stringify(data, null, 2)) }, ...files]);
   };
   return s;

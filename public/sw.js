@@ -20,11 +20,17 @@ self.addEventListener('fetch', e => {
 });
 self.addEventListener('push', e => {
   let n = {}; try { n = e.data.json(); } catch { /* show the plain one */ }
-  e.waitUntil(self.registration.showNotification(n.title || '{{app}}', { body: n.body || 'Something new', tag: n.tag, renotify: !!n.tag, icon: '/icon-192.png', badge: '/badge.png', data: { channel: n.channel } }));
+  e.waitUntil(self.registration.showNotification(n.title || '{{app}}', { body: n.body || 'Something new', tag: n.tag, renotify: !!n.tag, icon: '/icon-192.png', badge: '/badge.png', data: { channel: n.channel, thread: n.thread }, ...(/^c\d+$/.test(n.tag) && { actions: [{ action: 'reply', type: 'text', title: 'Reply', placeholder: 'Message' }] }) }));
 });
+// Answered right in the notification. Browsers that can't do that show a plain button, which opens the chat.
+async function answer({ channel, thread }, text, tag) {
+  let why = 'No connection';
+  try { const r = await fetch(`/api/channels/${channel}/messages`, { method: 'POST', headers: { 'x-shittalk': '1', 'content-type': 'application/json' }, body: JSON.stringify({ text: text.slice(0, 4000), ...(thread && { thread }) }) }); if (r.ok) return; why = (await r.json()).error || why; } catch { /* said below */ }
+  return self.registration.showNotification('Your reply was not sent', { body: `${why}: ${text}`, tag, icon: '/icon-192.png', badge: '/badge.png', data: { channel } });
+}
 self.addEventListener('notificationclick', e => {
   e.notification.close();
-  const channel = e.notification.data?.channel;
+  const channel = e.notification.data?.channel, said = e.action === 'reply' && e.reply?.trim(); if (said) return e.waitUntil(answer(e.notification.data, said, e.notification.tag));
   e.waitUntil((async () => {
     const open = (await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))[0];
     if (!open) return self.clients.openWindow('/' + (channel ? '#c=' + channel : ''));

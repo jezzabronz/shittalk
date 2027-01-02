@@ -1,6 +1,6 @@
 // Threads, pins, polls and events, statuses, muting, blocking, reports, emoji of our own, webhooks and voice messages: everything about them on the page.
 export function makeMore(x) {
-  const { h, fill, icon, tap, toast, api, attempt, sheet, sure, S, user, chan, title, face, upload, messageView, isAdmin, can, picker, pickPeople, groupSheet, editChannel, profile, recorder, open, redraw, touch, clock } = x;
+  const { h, fill, icon, tap, toast, api, attempt, sheet, sure, S, user, chan, title, face, upload, messageView, isAdmin, can, picker, pickPeople, groupSheet, editChannel, profile, recorder, open, redraw, touch, clock, $, size, square, ownIcon } = x;
   const M = { thread: null }, HOUR = 3_600_000, dot = h => String(h).padStart(2, '0');
   const when = t => new Date(t).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
   const choose = (label, name, list, now, onchange) => h('label', null, label, h('select', { name, onchange }, list.map(([v, t]) => h('option', { value: v, selected: String(v) === String(now) }, t))));
@@ -39,7 +39,7 @@ export function makeMore(x) {
   // ---------- Everything about one chat ----------
   M.chatSheet = id => {
     const c = chan(id), lvl = muted(id), private_ = c.kind === 'dm', d = sheet(title(c), () => [
-      line('pin', 'Pinned messages', null, () => { d.close(); pins(id); }),
+      line('pin', 'Pinned messages', null, () => { d.close(); pins(id); }), line('images', 'Pictures and files', 'Everything that was sent here', () => { d.close(); M.gallery(id); }), line('paintbrush', 'Colour and background', null, () => { d.close(); M.lookSheet(id); }), (c.group || !private_ && can('channels')) && line('smile-plus', 'Icon', 'A picture or an emoji, for everyone', () => { d.close(); M.iconSheet('c' + id, title(c)); }),
       line(lvl ? 'bell-off' : 'bell', 'Notifications', lvl === 'none' ? 'Muted' : lvl ? 'Only when somebody mentions you' : 'As in your settings', () => { d.close(); muteSheet(id); }),
       (private_ || can('channels')) && line('timer', 'Disappearing messages', c.expire ? `New ones go after ${spell(c.expire)}` : 'Off', () => { d.close(); expireSheet(id); }),
       c.group && line('users', 'People in this group', null, () => { d.close(); groupSheet(id); }),
@@ -98,7 +98,7 @@ export function makeMore(x) {
   M.gone = id => { const t = M.thread; if (!t) return; if (t.id === id) return t.d.close(); if (t.list.some(x => x.id === id)) { t.list = t.list.filter(x => x.id !== id); M.drawThread(); } };
 
   // ---------- Adding things ----------
-  M.addSheet = format => { const d = sheet('Add something', () => [line('video', 'Video message', null, () => { d.close(); recorder(); }), line('chart-column', 'Poll', 'Ask everyone here to choose', () => { d.close(); pollSheet(); }), line('calendar', 'Event', 'With a reminder for whoever comes', () => { d.close(); eventSheet(); }), line('type', 'Formatting', 'Bold, quotes, spoilers and more', () => { d.close(); formatSheet(format); })]); };
+  M.addSheet = format => { const d = sheet('Add something', () => [line('video', 'Video message', null, () => { d.close(); recorder(); }), line('chart-column', 'Poll', 'Ask everyone here to choose', () => { d.close(); pollSheet(); }), line('calendar', 'Event', 'With a reminder for whoever comes', () => { d.close(); eventSheet(); }), line('clock', 'Send later', 'Write now, and choose when it goes', () => { d.close(); M.laterNew(); }), line('type', 'Formatting', 'Bold, quotes, spoilers and more', () => { d.close(); formatSheet(format); })]); };
   const send = body => api('POST', `/channels/${S.here}/messages`, { text: '', ...body });
   function pollSheet() {
     const box = h('div', { style: { display: 'grid', gap: '8px' } }), add = () => { if (box.children.length < 10) box.append(h('input', { name: 'o', maxLength: 80, placeholder: `Choice ${box.children.length + 1}`, 'aria-label': `Choice ${box.children.length + 1}` })); }; add(); add();
@@ -125,6 +125,76 @@ export function makeMore(x) {
     }
     d.done = () => { hangup(); URL.revokeObjectURL(url); }; begin();
   };
+
+  // ---------- Messages for later ----------
+  const local = t => { const d = new Date(t); return `${d.getFullYear()}-${dot(d.getMonth() + 1)}-${dot(d.getDate())}T${dot(d.getHours())}:${dot(d.getMinutes())}`; };
+  const at = (days, hour) => { const d = new Date(); d.setDate(d.getDate() + days); return d.setHours(hour, 0, 0, 0); };
+  /** Quick times, and a box for any other. */
+  const times = value => { const box = h('input', { type: 'datetime-local', name: 'at', required: true, value: local(value), 'aria-label': 'When' }), now = new Date(), day = (8 - now.getDay()) % 7 || 7;
+    return [h('div.chips', null, [['In an hour', () => Date.now() + HOUR], now.getHours() < 19 && ['Tonight', () => at(0, 20)], ['Tomorrow morning', () => at(1, 9)], day > 1 && ['Monday morning', () => at(day, 9)]].filter(Boolean).map(([t, v]) => h('button', { type: 'button', onclick: () => { box.value = local(v()); } }, t))), h('label', null, 'When', box)]; };
+  const words = (value, needed) => h('textarea.field', { name: 'text', rows: 3, maxLength: 4000, required: needed, 'aria-label': 'Message', placeholder: 'Message' }, value);
+  M.laterNew = () => {
+    const id = S.here, area = $('#composer textarea'), before = area.value.trim(), files = S.adding, reply = S.reply?.id; if (files.some(f => !f.id)) return toast('Still uploading. One moment.');
+    const d = sheet('Send later', () => h('form.stack', { onsubmit: e => { e.preventDefault(); const f = e.target, b = f.querySelector('.zing'); b.disabled = true; attempt(async () => { await api('POST', `/channels/${id}/later`, { text: f.text.value.trim(), files: files.map(x => x.id), reply, at: new Date(f.at.value).getTime() }); d.close(); x.sent(id, before); toast(`It goes ${when(new Date(f.at.value))}`); }).finally(() => { b.disabled = false; }); } },
+      words(before, !files.length), files.length > 0 && h('p.hint', null, `With ${files.map(f => f.name).join(', ')}`), times(Date.now() + HOUR), h('p.hint', null, 'Your server sends it, so you don\'t need to be here. You can still change it until then.'), h('button.btn.zing', null, icon('clock'), 'Send it then')));
+  };
+  const waiting = id => (S.me.later || []).filter(l => l.channel === id);
+  M.drawLater = () => { const b = $('#later'), list = waiting(S.here), bad = list.some(l => l.problem); b.hidden = !list.length; b.classList.toggle('bad', bad); b.onclick = () => M.laterSheet(S.here); fill(b, icon('clock'), bad ? 'A message could not be sent' : list.length > 1 ? `${list.length} messages go later` : list.length ? `A message goes ${when(list[0].at)}` : ''); if (laters?.open && !laters.contains(document.activeElement?.closest('input, textarea'))) laters.redraw(); };
+  let laters;
+  M.laterSheet = id => {
+    let edit = 0; const go = f => attempt(async () => { await f(); edit = 0; laters?.redraw(); });
+    const d = laters = sheet('Waiting to be sent', () => { const list = waiting(id); if (!list.length) return h('p.hint', null, 'Nothing is waiting here any more.');
+      return list.map(l => h('div.card', null, edit === l.id ? h('form.stack', { onsubmit: e => { e.preventDefault(); const f = e.target; go(() => api('PATCH', '/later/' + l.id, { text: f.text.value.trim(), at: new Date(f.at.value).getTime() })); } }, words(l.text, !l.files.length), times(Math.max(l.at, Date.now() + 300_000)), h('div.line', null, h('button.btn.zing', null, 'Save'), h('button.btn', { type: 'button', onclick: () => { edit = 0; d.redraw(); } }, 'Cancel')))
+        : [h('p', null, h('b', null, when(l.at))), l.problem && h('p.bad', null, `Not sent: ${l.problem}`), l.text && h('p.words', null, l.text), l.files.length > 0 && h('p.hint', null, l.files.map(f => f.name).join(', ')), h('div.line', null, h('button.btn', { onclick: () => { edit = l.id; d.redraw(); } }, 'Change'), h('button.btn', { onclick: () => go(() => api('POST', `/later/${l.id}/now`)) }, l.problem ? 'Try again' : 'Send now'), h('button.btn', { onclick: async () => { if (await sure('Delete this message?', 'It won\'t be sent.', 'Delete')) go(() => api('DELETE', '/later/' + l.id)); } }, 'Delete'))]));
+    }); d.done = () => { laters = null; };
+  };
+
+  // ---------- Every picture and file of a chat ----------
+  M.gallery = id => {
+    const KIND = { media: 'Pictures and videos', sound: 'Sounds', files: 'Files' }, got = {}; let kind = 'media', busy = false;
+    const load = async () => { if (busy) return; busy = true; const k = kind, g = got[k], r = await attempt(() => api('GET', `/channels/${id}/files?` + new URLSearchParams({ kind: k, ...(g && { before: g.last }) }))); busy = false; if (!r) return; const all = [...(g?.all || []), ...r.files]; got[k] = { all, more: r.more, last: r.files.at(-1)?.message, list: all.filter(f => f.hook || !M.blocked(f.user)) }; if (d.open) d.redraw(); if (k !== kind && !got[kind]) load(); };
+    const month = t => new Date(t).toLocaleDateString([], { month: 'long', year: 'numeric' }), who = f => `${f.hook || user(f.user).name}, ${when(f.at)}`, show = f => { d.close(); M.go({ channel: id, id: f.message, thread: f.thread }); };
+    const thumb = (f, i) => h('button.thumb', { type: 'button', title: `${f.name}. ${who(f)}`, 'aria-label': f.name, onclick: () => big(i) }, f.type.startsWith('video/') ? [h('video', { src: `/files/${f.id}#t=0.1`, preload: 'metadata', muted: true, playsInline: true, tabIndex: -1 }), icon('play')] : h('img', { src: '/files/' + f.id, alt: '', loading: 'lazy', decoding: 'async' }));
+    const row = f => h('div.row', null, h('div.line', null, icon(kind === 'sound' ? 'volume-2' : 'file-text'), h('span.grow1', null, h('b', null, f.name), h('small.hint', null, `${who(f)}, ${size(f.size)}`)), tap('message-square', 'Show it in the chat', () => show(f)), h('a.ghost', { href: '/files/' + f.id, download: f.name, title: 'Download', 'aria-label': `Download ${f.name}` }, icon('download'))), kind === 'sound' && h('audio', { src: '/files/' + f.id, controls: true, preload: 'none' }));
+    const d = sheet('Pictures and files', () => { const g = got[kind], out = []; let was, grid;
+      g?.list.forEach((f, i) => { const m = month(f.at); if (m !== was) { out.push(h('h3', null, m)); was = m; grid = h(kind === 'media' ? 'div.thumbs' : 'div.rows'); out.push(grid); } grid.append(kind === 'media' ? thumb(f, i) : row(f)); });
+      return [h('div.seg', null, Object.entries(KIND).map(([k, t]) => h('button', { type: 'button', 'aria-pressed': String(kind === k), onclick: () => { kind = k; d.redraw(); if (!got[k]) load(); } }, t))), ...out, !g ? h('p.hint', null, 'Loading') : !g.list.length && !g.more && h('p.hint', null, 'Nothing here yet.'), g?.more && h('button.btn', { type: 'button', onclick: load }, 'Older')]; }, 'wide');
+    /** One of them, big, with the arrows to go on. */
+    function big(i) {
+      const list = got.media.list, f = () => list[i], move = by => { if (!list[i + by]) return; i += by; v.redraw(); v.querySelector('h2').textContent = f().name; };
+      const v = sheet(f().name, () => [h('div.stagepic', null, f().type.startsWith('video/') ? h('video', { src: '/files/' + f().id, controls: true, autoplay: true, playsInline: true }) : h('img', { src: '/files/' + f().id, alt: f().name })), h('div.line', null, tap('arrow-left', 'Newer', () => move(-1), { disabled: i === 0 }), tap('arrow-right', 'Older', () => move(1), { disabled: i === list.length - 1 }), h('span.grow1.hint', null, who(f())), tap('message-square', 'Show it in the chat', () => { v.close(); show(f()); }), h('a.ghost', { href: '/files/' + f().id, download: f().name, title: 'Download', 'aria-label': 'Download' }, icon('download')))], 'bigpic');
+      v.addEventListener('keydown', e => { if (e.target.closest('video')) return; if (e.key === 'ArrowLeft') move(-1); else if (e.key === 'ArrowRight') move(1); });
+    }
+    load();
+  };
+
+  // ---------- How a chat looks ----------
+  const HUES = [[null, 'Usual'], [0, 'Red'], [25, 'Orange'], [45, 'Gold'], [140, 'Green'], [175, 'Teal'], [215, 'Blue'], [260, 'Violet'], [325, 'Pink']], BACKS = [['', 'None'], ['glow', 'Glow'], ['dots', 'Dots'], ['squares', 'Squares']];
+  /** Puts a look on the chat, or on the little example. */
+  const dress = (e, l) => {
+    e.classList.toggle('tinted', l?.hue != null); e.classList.toggle('pictured', !!l?.pic); for (const [b] of BACKS) if (b) e.classList.toggle('back-' + b, !l?.pic && l?.back === b);
+    for (const [k, v] of [['--tone', l?.hue], ['--pic', l?.pic && `url("/files/${l.pic}")`], ['--shade', l?.pic && (l.shade ?? 30) + '%'], ['--soft', l?.pic && (l.blur || 0) + 'px']]) if (v != null && v !== false && v !== undefined && v !== '') e.style.setProperty(k, v); else e.style.removeProperty(k);
+  };
+  const lookOf = id => S.me.looks?.[id] || chan(id)?.look || null;
+  M.wear = () => { const l = lookOf(S.here), key = JSON.stringify(l); if (M.worn === key) return; M.worn = key; dress($('#main'), l); };
+  M.lookSheet = id => {
+    const c = chan(id), all = c.kind === 'dm' || can('channels'), look = { ...lookOf(id) }, pick = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { const f = pick.files[0]; pick.value = ''; if (f) attempt(async () => { const up = await upload(await wall(f), 'background.jpg').done; Object.assign(look, { pic: up.id, shade: look.shade ?? 30, blur: look.blur ?? 0 }); delete look.back; if (d.open) d.redraw(); }); } });
+    const save = everyone => attempt(async () => { await api('POST', `/channels/${id}/look`, { look, everyone }); d.close(); }), drop = everyone => attempt(async () => { await api('POST', `/channels/${id}/look`, { look: null, everyone }); d.close(); });
+    const one = (mine, first, name, text) => h('div.eg', { class: mine ? 'mine' : '' }, h('b', null, name), h('span', null, text)), show = () => dress(sample, look), sample = h('div.wearing', { 'aria-hidden': 'true' }, one(false, true, 'Ann', 'How does this look?'), one(true, true, S.me.name, 'Much better'), h('span.btn.zing', null, 'Send'));
+    const slide = (label, k, max, usual) => h('label', null, label, h('input', { type: 'range', min: 0, max, value: look[k] ?? usual, oninput: e => { look[k] = +e.target.value; show(); } }));
+    const d = sheet('Colour and background', () => { show(); return [sample, h('h3', null, 'Colour'), h('div.tones', null, HUES.map(([n, t]) => h('button', { type: 'button', title: t, 'aria-label': t, 'aria-pressed': String((look.hue ?? null) === n), class: n == null ? 'usual' : '', style: { '--tone': n ?? 0 }, onclick: () => { if (n == null) delete look.hue; else look.hue = n; d.redraw(); } }))),
+      h('h3', null, 'Background'), h('div.chips', null, BACKS.map(([b, t]) => h('button', { type: 'button', 'aria-pressed': String(!look.pic && (look.back || '') === b), onclick: () => { delete look.pic; if (b) look.back = b; else delete look.back; d.redraw(); } }, t)), h('button', { type: 'button', 'aria-pressed': String(!!look.pic), onclick: () => pick.click() }, look.pic ? 'Another picture' : 'Your own picture'), pick),
+      look.pic && [slide('Fade the picture', 'shade', 90, 30), slide('Blur it', 'blur', 20, 0)],
+      h('div.line', null, h('button.btn.zing', { onclick: () => save(false) }, 'Save for me'), all && h('button.btn', { onclick: () => save(true) }, 'Save for everyone here')), all && h('p.hint', null, 'Whoever chose a look just for themselves keeps it.'),
+      (S.me.looks?.[id] || c.look && all) && h('div.line', null, S.me.looks?.[id] && h('button.btn', { onclick: () => drop(false) }, c.look ? 'Use everyone\'s look' : 'Back to normal'), c.look && all && h('button.btn', { onclick: () => drop(true) }, 'Remove it for everyone'))].flat(); });
+  };
+  /** An icon for a channel, a group, a server or the place. */
+  M.iconSheet = (what, name) => {
+    const set = body => attempt(async () => { await api('POST', '/icons/' + what, body); d.close(); }), pick = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { const f = pick.files[0]; pick.value = ''; if (f) attempt(async () => { const up = await upload(await square(f), 'icon.jpg').done; await set({ file: up.id }); }); } });
+    const d = sheet(`Icon for ${name}`, () => [S.icons[what] && h('div.line', { style: { 'justify-content': 'center' } }, ownIcon(what, 84)), h('button.btn.zing', { onclick: () => pick.click() }, icon('images'), 'Choose a picture'), pick, h('button.btn', { onclick: () => picker(e => set({ emoji: e })) }, icon('smile-plus'), 'Choose an emoji'), S.icons[what] && h('button.btn', { onclick: () => set({}) }, 'Back to the usual one')]);
+  };
+  /** A background doesn't need more than this. It also leaves out where a photo was taken. */
+  async function wall(f) { const i = await createImageBitmap(f), k = Math.min(1, 1920 / Math.max(i.width, i.height)), c = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(i.width * k)), height: Math.max(1, Math.round(i.height * k)) }); c.getContext('2d').drawImage(i, 0, 0, c.width, c.height); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('That picture can\'t be used')), 'image/jpeg', .84)); }
 
   // ---------- Emoji and stickers of our own, in the picker ----------
   M.ownPage = (d, done, sticker) => {
