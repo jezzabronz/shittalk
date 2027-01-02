@@ -72,7 +72,7 @@ export function openDb(path) {
       endpoint TEXT PRIMARY KEY, user INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, keys TEXT NOT NULL);
   `);
   const LATER = {   // columns that came after the first version
-    messages: ['gif TEXT', 'pinned INTEGER', 'thread INTEGER', 'card TEXT', 'remind INTEGER', 'expires INTEGER', 'preview TEXT', 'hook TEXT', 'later TEXT'],
+    messages: ['gif TEXT', 'pinned INTEGER', 'thread INTEGER', 'card TEXT', 'remind INTEGER', 'expires INTEGER', 'preview TEXT', 'hook TEXT', 'later TEXT', 'note INTEGER'],
     users: ["can TEXT NOT NULL DEFAULT ''", 'status TEXT', 'dnd INTEGER NOT NULL DEFAULT 0', 'quiet TEXT', 'receipts INTEGER NOT NULL DEFAULT 1'],
     channels: ['private INTEGER NOT NULL DEFAULT 0', 'expire INTEGER NOT NULL DEFAULT 0', 'look TEXT'],
   };

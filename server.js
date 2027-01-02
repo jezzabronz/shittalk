@@ -130,7 +130,7 @@ function unread(u) {
   const out = {};
   for (const r of db.all(`SELECT c.id, COUNT(m.id) n FROM channels c JOIN messages m ON m.channel = c.id
       LEFT JOIN reads r ON r.channel = c.id AND r.user = ?1
-      WHERE ${SEES} AND m.thread IS NULL AND (m.user != ?1 OR m.hook IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user = ?1 AND b.other = m.user AND m.hook IS NULL) AND m.id > COALESCE(r.last, 0) AND m.at > ?2 GROUP BY c.id`, u.id, u.created)) out[r.id] = r.n;
+      WHERE ${SEES} AND m.thread IS NULL AND m.note IS NULL AND (m.user != ?1 OR m.hook IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user = ?1 AND b.other = m.user AND m.hook IS NULL) AND m.id > COALESCE(r.last, 0) AND m.at > ?2 GROUP BY c.id`, u.id, u.created)) out[r.id] = r.n;
   return out;
 }
 
@@ -414,10 +414,11 @@ function hangUp(x) { const id = x.voice.channel; x.voice = null; send(x, { t: 'm
 on('PATCH', '/api/channels/:id', ({ me, args, body }) => {
   may(me, 'channels');
   const c = enter(me, args[0]);
-  if (c.kind === 'dm') no(400, 'Private chats have no name');
-  if (body.name !== undefined) { const name = channelName(body.name); if (name !== c.name) { db.run('UPDATE channels SET name = ? WHERE id = ?', name, c.id); social.log(me, `renamed the channel ${c.name} to ${name}`); } }
+  if (c.kind === 'dm') no(400, 'Private chats have no name'); const was = c.private ? peopleIn({ id: c.id, kind: 'dm', a: null }) : null;
+  if (body.name !== undefined) { const name = channelName(body.name); if (name !== c.name) { db.run('UPDATE channels SET name = ? WHERE id = ?', name, c.id); social.log(me, `renamed the channel ${c.name} to ${name}`); social.note(me, c, `renamed this channel from ${c.name} to ${name}`); } }
   if (body.private !== undefined) { setPeople(c.id, me, !!body.private, body.people); social.log(me, `${body.private ? 'chose who can see' : 'opened to everyone'} the channel ${c.name}`); }
   tellChannels(); tellVoices();
+  if (body.private !== undefined) { const now = body.private ? peopleIn({ id: c.id, kind: 'dm', a: null }) : null; if (!now !== !was) social.note(me, c, now ? 'made this channel private' : 'opened this channel to everyone'); if (now && was) social.cameAndWent(me, c, now.filter(u => !was.includes(u)), was.filter(u => !now.includes(u))); }
   return { ok: true };
 });
 on('DELETE', '/api/channels/:id', ({ me, args }) => {
@@ -464,13 +465,13 @@ on('POST', '/api/groups/:id/people', ({ me, args, body }) => {
   const c = group(me, args[0]), now = peopleIn(c), ids = guests(me, body.users).filter(id => !now.includes(id));
   if (now.length + ids.length > GROUP) no(400, `A group can have ${GROUP} people at most`);
   db.tx(() => { for (const u of ids) { db.run('INSERT INTO members (channel, user) VALUES (?, ?)', c.id, u); markRead(u, c.id, db.get('SELECT COALESCE(MAX(id), 0) n FROM messages WHERE channel = ?', c.id).n); } });   // what was said before isn't news
-  tellChannels(); tellVoices(); return { ok: true };
+  tellChannels(); tellVoices(); social.cameAndWent(me, c, ids, []); return { ok: true };
 });
-on('PATCH', '/api/groups/:id', ({ me, args, body }) => { const c = group(me, args[0]); db.run('UPDATE channels SET name = ? WHERE id = ?', groupName(body.name), c.id); tellChannels(); return { ok: true }; });
+on('PATCH', '/api/groups/:id', ({ me, args, body }) => { const c = group(me, args[0]), name = groupName(body.name); db.run('UPDATE channels SET name = ? WHERE id = ?', name, c.id); tellChannels(); if (name !== c.name) social.note(me, c, name ? `named this group ${name}` : 'took the name off this group'); return { ok: true }; });
 on('DELETE', '/api/groups/:id', ({ me, args }) => {   // leaving. The last one out takes everything with them
   const c = group(me, args[0]); db.run('DELETE FROM members WHERE channel = ? AND user = ?', c.id, me.id);
   for (const x of conns) if (x.user.id === me.id && x.voice?.channel === c.id) hangUp(x);
-  if (peopleIn(c).length) { tellChannels(); tellVoices(); } else wipe(c);
+  if (peopleIn(c).length) { tellChannels(); tellVoices(); social.note(me, c, 'left the group'); } else wipe(c);
   return { ok: true };
 });
 
@@ -492,7 +493,7 @@ on('GET', '/api/search', ({ me, query }) => {
   const words = str(query.get('q') ?? '', 100, 'The search').toLowerCase().split(/\s+/), who = [], look = [];
   for (const w of words.slice(0, 10)) (/^from:./.test(w) ? who : look).push(w.replace(/^from:@?/, ''));
   const one = query.get('channel') ? enter(me, query.get('channel')).id : null, before = query.get('before') ? int(query.get('before')) : Number.MAX_SAFE_INTEGER;
-  const rows = db.all(`SELECT m.* FROM messages m JOIN channels c ON c.id = m.channel WHERE ${SEES} AND m.id < ? ${one ? 'AND m.channel = ?' : ''}
+  const rows = db.all(`SELECT m.* FROM messages m JOIN channels c ON c.id = m.channel WHERE ${SEES} AND m.note IS NULL AND m.id < ? ${one ? 'AND m.channel = ?' : ''}
     ${who.map(() => 'AND m.user IN (SELECT id FROM users WHERE low(name) = ?)').join(' ')}
     ${look.map(() => "AND (instr(low(m.text), ?) OR instr(low(json_extract(m.gif, '$.title')), ?) OR EXISTS (SELECT 1 FROM files f WHERE f.message = m.id AND instr(low(f.name), ?)))").join(' ')}
     ORDER BY m.id DESC LIMIT 31`, me.id, before, ...(one ? [one] : []), ...who, ...look.flatMap(w => [w, w, w]));
@@ -549,14 +550,14 @@ function post(c, me, { text, files = [], gif = null, reply, thread, card = null,
 }
 on('PATCH', '/api/messages/:id', ({ me, args, body }) => {
   const m = message(args[0]), c = enter(me, m.channel);
-  if (m.user !== me.id || m.hook) no(403, 'You can only edit your own messages');
+  if (m.user !== me.id || m.hook || m.note) no(403, 'You can only edit your own messages');
   const hasFiles = db.get("SELECT 1 FROM files WHERE message = ? AND used IS NOT 'preview'", m.id), text = str(body.text, 4000, 'The message', hasFiles || m.gif || m.card ? 0 : 1);
   db.run('UPDATE messages SET text = ?, edited = ? WHERE id = ?', text, Date.now(), m.id); const other = social.linkIn(text) !== social.linkIn(m.text); if (other) social.unlook(m.id);
   tell({ t: 'changed', message: messageViews([message(m.id)])[0] }, audience(c)); if (other) social.look(m.id);
   return { ok: true };
 });
 on('DELETE', '/api/messages/:id', ({ me, args }) => {
-  const m = message(args[0]), c = enter(me, m.channel);
+  const m = message(args[0]), c = enter(me, m.channel); if (m.note) no(403, 'This line can\'t be deleted');
   if (m.user !== me.id && (c.kind === 'dm' || !can(me, 'messages'))) no(403, 'You can only delete your own messages');
   if (m.user !== me.id) social.log(me, `deleted a message from ${member(m.user).name} in ${c.name}`); social.remove(m);
   return { ok: true };

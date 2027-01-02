@@ -164,7 +164,8 @@ const heard = {
   },
   message({ message: m, to }) {
     if (m.thread) { const there = M.inThread(m) && !document.hidden; if (to?.includes(S.me.id) && m.user !== S.me.id && !there && !M.hush(m, true)) { if (!phone?.quiet()) ding(); toast(`${user(m.user).name} replied in a thread: ${M.brief(m).slice(0, 80)}`, ['Show', () => M.go(m)]); desktop?.popup({ title: `${user(m.user).name}, in a thread`, text: M.brief(m), channel: m.channel }); } return; }
-    const log = S.logs.get(m.channel); if (log?.later) { if (m.user === S.me.id && !m.hook && m.channel === S.here) latest(); } else if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
+    const log = S.logs.get(m.channel); if (log?.later) { if (m.user === S.me.id && !m.hook && !m.note && m.channel === S.here) latest(); } else if (log && !log.list.some(x => x.id === m.id)) { log.list.push(m); S.justIn = m.id; }
+    if (m.note) { if (m.channel === S.here) { drawLog('keep'); if (!document.hidden && atEnd()) seen(m.channel); } return; }
     const typed = m.channel + ':' + m.user; clearTimeout(S.typing.get(typed)); S.typing.delete(typed); drawTyping();
     const looking = m.channel === S.here && !document.hidden && (!desktop || document.hasFocus()) && $('#log').offsetParent;
     if ((m.user !== S.me.id || m.hook) && (m.hook || !M.blocked(m.user))) { if (looking && atEnd()) seen(m.channel); else S.unread[m.channel] = (S.unread[m.channel] || 0) + 1; if (!looking && !M.hush(m, tagged(m.text)) && S.me.notify !== 'none' && (S.me.notify === 'all' || chan(m.channel)?.kind === 'dm' || tagged(m.text))) { if (!phone?.quiet()) ding(); const c = chan(m.channel); desktop?.popup({ title: (m.hook || user(m.user).name) + (c && (c.kind !== 'dm' || c.group) ? ` in ${title(c)}` : ''), text: m.text || m.card?.title || (m.gif ? 'Sent a GIF' : 'Sent a file'), channel: m.channel }); } }
@@ -271,7 +272,7 @@ async function open(id, quiet) {
     S.logs.set(id, { list: r.messages, more: r.more, later: r.later, seen: r.seen });
   }
   if (S.here !== id) return;
-  const n = S.unread[id], list = S.logs.get(id).list; if (n) S.freshFrom = list.filter(m => m.user !== S.me.id).slice(-n)[0]?.id;
+  const n = S.unread[id], list = S.logs.get(id).list; if (n) S.freshFrom = list.filter(m => m.user !== S.me.id && !m.note).slice(-n)[0]?.id;
   drawLog('end'); if (!quiet) seen(id);
   if (!touch && chan(id).kind !== 'voice') $('#composer textarea')?.focus();
 }
@@ -314,35 +315,36 @@ function fileView(f) {
   if (kind === 'audio') return h('audio', { src, controls: true, preload: 'metadata' });
   return h('a.file', { href: src, download: f.name }, icon('download'), h('span', null, h('b', null, f.name), h('span.hint', null, size(f.size))));
 }
-let stick = true;
-function settle() { if (stick) $('#log').scrollTop = $('#log').scrollHeight; }
+// Whether to keep showing the newest message. Only somebody scrolling up ends that: a keyboard that slides open, or a picture that loads, also moves the end away.
+let stick = true, lastTop = 0;
+function settle() { const l = $('#log'); if (stick) { l.scrollTop = l.scrollHeight; lastTop = l.scrollTop; } }
 function drawLog(where) {
   const box = $('#log'), log = S.logs.get(S.here), c = chan(S.here); if (!log || !c) return;
-  const end = where === 'end' || stick && atEnd(), fromEnd = box.scrollHeight - box.scrollTop, top = box.scrollTop, focus = document.activeElement?.closest?.('.msg')?.dataset.id;
+  const end = where === 'end' || stick && !log.later, fromEnd = box.scrollHeight - box.scrollTop, top = box.scrollTop, focus = document.activeElement?.closest?.('.msg')?.dataset.id;
   // Keep playing videos and loaded pictures: reuse any message that hasn't changed.
   const old = new Map([...box.querySelectorAll('.msg')].map(e => [e.dataset.id, e])), kids = []; let prev;
   if (!log.more) kids.push(h('div.empty', null, h('h2', null, c.group && c.name ? c.name : c.kind === 'dm' ? `You and ${title(c)}` : `Welcome to ${title(c)}`), h('p', null, c.group ? 'Only the people in this group can see it.' : c.kind === 'dm' ? 'Only the two of you can see this chat.' : 'This is the very start of the channel.')));
   for (const m of log.list) {
     if (!prev || dayOf(prev.at) !== dayOf(m.at)) { kids.push(h('div.day', null, dayName(m.at))); prev = null; }
     if (m.id === S.freshFrom) { kids.push(h('div.fresh', null, 'New')); prev = null; }
-    const first = !prev || prev.user !== m.user || prev.hook !== m.hook || m.at - prev.at > 420_000 || !!m.reply, u = user(m.user);
+    const first = !prev || prev.note || m.note || prev.user !== m.user || prev.hook !== m.hook || m.at - prev.at > 420_000 || !!m.reply, u = user(m.user);
     const key = JSON.stringify([m, first, !!M.hidden(m), S.emojis.length, c.kind, u.name, u.hue, u.avatar, m.reply && user(m.reply.user).name]), was = old.get(String(m.id));
     kids.push(was?.key === key ? was : Object.assign(messageView(m, first), { key })); prev = m;
   }
   const read = M.seenBy(log); if (read) kids.push(read);
   box.replaceChildren(...kids);
-  box.scrollTop = end ? box.scrollHeight : where === 'older' ? box.scrollHeight - fromEnd : top; stick = end;
+  box.scrollTop = end ? box.scrollHeight : where === 'older' ? box.scrollHeight - fromEnd : top; stick = end; lastTop = box.scrollTop;
   toLatest();
   if (focus) box.querySelector(`.msg[data-id="${focus}"] .tools button`)?.focus({ preventScroll: true });
 }
 function messageView(m, first, inThread) {
-  const u = user(m.user), mine = m.user === S.me.id && !m.hook, c = chan(m.channel), hidden = M.hidden(m); if (!c) return h('article.msg'); if (hidden) return h('article.msg', { class: first ? 'first' : '', 'data-id': m.id }, h('span'), h('div.body', null, hidden));
-  return h('article.msg', { onanimationend: e => { if (e.target === e.currentTarget) e.target.classList.remove('arrive'); }, class: [first && 'first', !mine && tagged(m.text) && 'me-tagged', S.justIn === m.id && 'arrive'].filter(Boolean).join(' '), 'data-id': m.id, onclick: e => { if (touch && !e.target.closest('a,button,img,video,audio')) { const on = e.currentTarget.classList.contains('picked'); document.querySelectorAll('.picked').forEach(x => x.classList.remove('picked')); e.currentTarget.classList.toggle('picked', !on); } } },
+  const u = user(m.user), mine = m.user === S.me.id && !m.hook, c = chan(m.channel), hidden = M.hidden(m); if (!c) return h('article.msg'); if (m.note) return h('div.msg.note', { 'data-id': m.id, title: new Date(m.at).toLocaleString() }, h('span', null, h('b', null, u.name), ` ${m.text}`), h('time', null, clock(m.at))); if (hidden) return h('article.msg', { class: first ? 'first' : '', 'data-id': m.id }, h('span'), h('div.body', null, hidden));
+  return h('article.msg', { onanimationend: e => { if (e.target === e.currentTarget) e.target.classList.remove('arrive'); }, class: [first && 'first', mine && 'from-me', !mine && tagged(m.text) && 'me-tagged', S.justIn === m.id && 'arrive'].filter(Boolean).join(' '), 'data-id': m.id, onclick: e => { if (touch && !e.target.closest('a,button,img,video,audio')) { const on = e.currentTarget.classList.contains('picked'); document.querySelectorAll('.picked').forEach(x => x.classList.remove('picked')); e.currentTarget.classList.toggle('picked', !on); } } },
     first ? m.hook ? h('span.face.many', { 'aria-hidden': 'true' }, icon('webhook')) : Object.assign(face(u, 40), { onclick: () => profile(u.id) }) : h('time', null, clock(m.at)),
     h('div.body', null, first && h('div.head', null, h('b', null, m.hook || u.name), h('time', { title: new Date(m.at).toLocaleString() }, clock(m.at)), m.hook && h('span.hint', null, 'webhook')),
       (m.pinned || m.expires) && h('div.marks', null, m.pinned && h('span', null, icon('pin'), 'Pinned'), m.expires && h('span', { title: `Goes ${new Date(m.expires).toLocaleString()}` }, icon('timer'), 'Disappears')),
       m.reply && h('button.quote', { onclick: () => m.reply.id && $('#log').querySelector(`[data-id="${m.reply.id}"]`)?.scrollIntoView({ block: 'center' }) }, m.reply.id ? `${user(m.reply.user).name}: ${m.reply.text || 'a file'}` : 'A deleted message'),
-      m.text && h('div.text', { class: onlyEmoji(m.text) ? 'big' : '' }, rich(m.text), m.edited && h('span.hint', null, ' (edited)')), m.files.length > 0 && h('div.files', null, m.files.map(fileView)), m.gif && h('img.gif', { src: m.gif.url, width: m.gif.w, height: m.gif.h, alt: m.gif.title || 'GIF', title: m.gif.title, loading: 'lazy', referrerPolicy: 'no-referrer', onload: settle }), ...M.extras(inThread ? { ...m, replies: null } : m),
+      m.text && h('div.text', { class: onlyEmoji(m.text) ? 'big' : '' }, rich(m.text), m.edited && h('span.hint', null, ' (edited)')), ...[true, false].map(pic => m.files.filter(f => /^(image|video)\//.test(f.type) === pic)).filter(l => l.length).map(l => h('div.files', null, l.map(fileView))), m.gif && h('img.gif', { src: m.gif.url, width: m.gif.w, height: m.gif.h, alt: m.gif.title || 'GIF', title: m.gif.title, loading: 'lazy', referrerPolicy: 'no-referrer', onload: settle }), ...M.extras(inThread ? { ...m, replies: null } : m),
       Object.keys(m.reactions).length > 0 && h('div.reacts', null, Object.entries(m.reactions).map(([e, who]) => h('button', { class: who.includes(S.me.id) ? 'mine' : '', title: who.map(x => user(x).name).join(', '), 'aria-label': `${e}, ${who.length}`, onclick: () => react(m, e) }, h('span.emo', null, M.emoji(e)), String(who.length))))),
     h('div.tools', null, tap('smile-plus', 'React', () => pickEmoji(e => react(m, e))), !inThread && tap('reply', 'Reply', () => { S.reply = m; S.editing = null; drawComposer(true); }), mine && tap('pencil', 'Edit', () => { M.thread?.d.close(); S.editing = m; S.reply = null; drawComposer(true); }),
       ...M.tools(m).slice(inThread && !m.thread ? 1 : 0), (mine || can('messages') && c.kind !== 'dm') && tap('trash-2', 'Delete', async () => { if (await sure('Delete this message?', m.replies ? 'The replies in its thread go too.' : m.text.slice(0, 120) || 'Its files go too.', 'Delete')) attempt(() => api('DELETE', '/messages/' + m.id)); })));
@@ -390,7 +392,7 @@ const sendSticker = id => sendGif(null, id);
 const sendGif = (g, sticker) => attempt(async () => { const id = S.here, r = await api('POST', `/channels/${id}/messages`, { text: '', gif: g, sticker, reply: S.reply?.id }); if (S.here === id) { S.reply = null; S.freshFrom = null; drawComposer(true); } heard.message({ message: r.message }); });
 function drawTyping() { const who = [...S.typing.keys()].filter(k => k.startsWith(S.here + ':')).map(k => user(+k.split(':')[1]).name); $('#typing').textContent = !who.length ? '' : who.length > 3 ? 'Several people are typing' : who.join(' and ') + (who.length > 1 ? ' are' : ' is') + ' typing'; }
 $('#log').addEventListener('scroll', async () => {
-  stick = atEnd(); if (stick && S.unread[S.here]) seen(S.here); toLatest();
+  { const now = $('#log').scrollTop; if (atEnd()) stick = true; else if (now < lastTop - 1) stick = false; lastTop = now; } if (stick && S.unread[S.here]) seen(S.here); toLatest();
   const id = S.here, log = S.logs.get(id), l = $('#log');
   if (log?.later && !log.busy && l.scrollHeight - l.scrollTop - l.clientHeight < 300) { log.busy = true; const r = await attempt(() => api('GET', `/channels/${id}/messages?after=${log.list.at(-1).id}`)); if (r) { log.list.push(...r.messages.filter(m => !log.list.some(x => x.id === m.id))); log.later = r.later; if (S.here === id) drawLog('keep'); } log.busy = false; return; }
   if (!log?.more || log.busy || $('#log').scrollTop > 300) return;
@@ -438,7 +440,7 @@ function drawComposer(keepText) {
   const c = chan(S.here), form = $('#composer'), text = S.editing ? S.editing.text : keepText ? form.querySelector('textarea')?.value ?? '' : S.drafts[S.here] || '';
   const area = h('textarea', { rows: 1, value: text, maxLength: 4000, placeholder: 'Message ' + title(c), 'aria-label': 'Message ' + title(c), enterKeyHint: touch ? 'enter' : 'send',
     oninput: () => { grow(); if (Date.now() - lastTyped > 2500 && area.value) { lastTyped = Date.now(); say({ t: 'typing', channel: S.here }); } },
-    onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); form.requestSubmit(); } else if (e.key === 'Escape' && (S.reply || S.editing)) { S.reply = S.editing = null; drawComposer(); } else if (e.key === 'ArrowUp' && !area.value) { const m = S.logs.get(S.here)?.list.filter(x => x.user === S.me.id && !x.hook).at(-1); if (m) { e.preventDefault(); S.editing = m; drawComposer(true); } } },
+    onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); form.requestSubmit(); } else if (e.key === 'Escape' && (S.reply || S.editing)) { S.reply = S.editing = null; drawComposer(); } else if (e.key === 'ArrowUp' && !area.value) { const m = S.logs.get(S.here)?.list.filter(x => x.user === S.me.id && !x.hook && !x.note).at(-1); if (m) { e.preventDefault(); S.editing = m; drawComposer(true); } } },
     onpaste: e => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); add(f); } } });
   const type = e => { area.setRangeText(e, area.selectionStart, area.selectionEnd, 'end'); area.focus(); grow(); };
   const wrap = (a, b) => { const from = area.selectionStart, to = area.selectionEnd, mid = area.value.slice(from, to), start = a === '> ' && from > 0 && area.value[from - 1] !== '\n' ? '\n' + a : a; area.setRangeText(start + (a === '> ' ? mid.replace(/\n/g, '\n> ') : mid) + b, from, to, 'end'); if (!mid) area.selectionStart = area.selectionEnd = from + start.length; area.focus(); grow(); };
@@ -458,7 +460,7 @@ $('#composer').onsubmit = async e => {
   if (!r) return; sent(id, text); if (S.here === id) heard.message({ message: r.message });
 };
 /** Empties the box after sending, but keeps what was typed since. */
-function sent(id, text) { const area = $('#composer textarea'); lastTyped = 0; S.drafts[id] = ''; if (S.here !== id) return; S.adding = []; S.reply = null; S.freshFrom = null; const rest = area.value.trim() === text ? '' : area.value; drawComposer(); const now = $('#composer textarea'); now.value = rest; now.focus(); }
+function sent(id, text) { const area = $('#composer textarea'); lastTyped = 0; S.drafts[id] = ''; if (S.here !== id) return; S.adding = []; S.reply = null; S.freshFrom = null; const rest = area.value.trim() === text ? '' : area.value; drawComposer(); const now = $('#composer textarea'); now.value = rest; if (!touch || rest) now.focus(); }   // on a phone the keyboard goes away, so there is room to read
 /** Uploads a file, with progress. */
 const PIECE = 20 * 1024 * 1024;
 function upload(file, name, progress) {

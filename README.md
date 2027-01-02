@@ -11,7 +11,7 @@ Chat, voice, video and screen sharing for you and your friends, on your own serv
 - Messages that disappear after a while, and a download of everything you wrote
 - Blocking, reporting, and a list of what admins did
 - Messages you write now and send later, and one page with every picture and file of a chat
-- A colour and a background for each chat, just for you or for everyone, and icons for channels, groups and servers
+- A colour and a background for each chat, just for you or for everyone, and icons for channels, groups and servers. The chat says who changed what
 - Webhooks, so that other programs can post. See [Webhooks](#webhooks)
 - A mixing deck: two decks, a crossfader, EQ and beat matching, with your own music
 - Record the call, crop it, and post it or put it on the soundboard. Everyone sees when somebody records

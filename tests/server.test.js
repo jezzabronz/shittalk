@@ -283,7 +283,7 @@ test('groups: private chats of more than two', async () => {
   assert.ok(!owner.got.some(x => x.message?.id === m.id || x.t === 'ring' || x.t === 'channels' && x.channels.some(c => c.id === id) || x.t === 'voice' && x.voices.some(v => v.channel === id)));
   assert.equal((await bob.call('PATCH', '/api/groups/' + id, { name: '' })).status, 200);
   assert.equal((await bob.post(`/api/groups/${id}/people`, { users: [ids.Rex] })).status, 200); await owner.wait(x => x.t === 'channels' && x.channels.some(c => c.id === id));
-  owner.ws.close(); const r = await owner.live(); assert.ok(!r.unread[id], 'what was said before is not news'); assert.equal((await owner.get(`/api/channels/${id}/messages`)).messages.length, 1);
+  owner.ws.close(); const r = await owner.live(); assert.ok(!r.unread[id], 'what was said before is not news'); assert.equal((await owner.get(`/api/channels/${id}/messages`)).messages.filter(m => !m.note).length, 1);
   ann.got.length = 0; assert.equal((await ann.call('DELETE', '/api/groups/' + id)).status, 200); await ann.wait(x => x.t === 'moved'); assert.equal((await ann.get(`/api/channels/${id}/messages`)).status, 404); assert.equal((await ann.get('/files/' + f.id)).status, 404);
   for (const p of [bob, cat, owner]) assert.equal((await p.call('DELETE', '/api/groups/' + id)).status, 200);
   await rest(50); assert.ok(!fs.existsSync(path.join(dir, 'files', f.id)), 'the last one out takes it all along');

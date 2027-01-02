@@ -83,7 +83,7 @@ export function makeMore(x) {
       ...names.map((n, i) => { const v = c.votes[i], on = v.includes(S.me.id); return h('button.vote', { 'aria-pressed': String(on), title: v.map(u => user(u).name).join(', '), style: { '--part': all ? v.length / all * 100 + '%' : '0%' }, onclick: () => attempt(() => api('POST', `/messages/${m.id}/vote`, { choice: i })) }, h('span', null, n), on && icon('check'), h('b', null, String(v.length))); }), all > 0 && h('p.hint', null, names.map((n, i) => c.votes[i].length && `${n}: ${c.votes[i].map(u => user(u).name).join(', ')}`).filter(Boolean).join('. ')));
   }
   /** Under the last message you wrote: who has read it. */
-  M.seenBy = log => { const mine = log.list.findLast(m => m.user === S.me.id && !m.hook); if (!mine || log.later) return null; const who = Object.entries(log.seen || {}).filter(([u, last]) => +u !== S.me.id && last >= mine.id && S.users.has(+u)).map(([u]) => user(+u).name); return who.length ? h('div.seen', { title: who.join(', ') }, icon('eye'), `Seen by ${who.length > 4 ? `${who.length} people` : who.join(', ')}`) : null; };
+  M.seenBy = log => { const mine = log.list.findLast(m => m.user === S.me.id && !m.hook && !m.note); if (!mine || log.later) return null; const who = Object.entries(log.seen || {}).filter(([u, last]) => +u !== S.me.id && last >= mine.id && S.users.has(+u)).map(([u]) => user(+u).name); return who.length ? h('div.seen', { title: who.join(', ') }, icon('eye'), `Seen by ${who.length > 4 ? `${who.length} people` : who.join(', ')}`) : null; };
 
   // ---------- A thread ----------
   M.openThread = async id => {
@@ -173,7 +173,7 @@ export function makeMore(x) {
   /** Puts a look on the chat, or on the little example. */
   const dress = (e, l) => {
     e.classList.toggle('tinted', l?.hue != null); e.classList.toggle('pictured', !!l?.pic); for (const [b] of BACKS) if (b) e.classList.toggle('back-' + b, !l?.pic && l?.back === b);
-    for (const [k, v] of [['--tone', l?.hue], ['--pic', l?.pic && `url("/files/${l.pic}")`], ['--shade', l?.pic && (l.shade ?? 30) + '%'], ['--soft', l?.pic && (l.blur || 0) + 'px']]) if (v != null && v !== false && v !== undefined && v !== '') e.style.setProperty(k, v); else e.style.removeProperty(k);
+    for (const [k, v] of [['--tone', l?.hue], ['--pic', l?.pic && `url("/files/${l.pic}")`], ['--shade', l?.pic && (l.shade ?? 30) + '%'], ['--soft', l?.pic && (l.blur || 0) + 'px'], ['--solid', l?.pic && (l.solid ?? 84) + '%']]) if (v != null && v !== false && v !== undefined && v !== '') e.style.setProperty(k, v); else e.style.removeProperty(k);
   };
   const lookOf = id => S.me.looks?.[id] || chan(id)?.look || null;
   M.wear = () => { const l = lookOf(S.here), key = JSON.stringify(l); if (M.worn === key) return; M.worn = key; dress($('#main'), l); };
@@ -184,7 +184,7 @@ export function makeMore(x) {
     const slide = (label, k, max, usual) => h('label', null, label, h('input', { type: 'range', min: 0, max, value: look[k] ?? usual, oninput: e => { look[k] = +e.target.value; show(); } }));
     const d = sheet('Colour and background', () => { show(); return [sample, h('h3', null, 'Colour'), h('div.tones', null, HUES.map(([n, t]) => h('button', { type: 'button', title: t, 'aria-label': t, 'aria-pressed': String((look.hue ?? null) === n), class: n == null ? 'usual' : '', style: { '--tone': n ?? 0 }, onclick: () => { if (n == null) delete look.hue; else look.hue = n; d.redraw(); } }))),
       h('h3', null, 'Background'), h('div.chips', null, BACKS.map(([b, t]) => h('button', { type: 'button', 'aria-pressed': String(!look.pic && (look.back || '') === b), onclick: () => { delete look.pic; if (b) look.back = b; else delete look.back; d.redraw(); } }, t)), h('button', { type: 'button', 'aria-pressed': String(!!look.pic), onclick: () => pick.click() }, look.pic ? 'Another picture' : 'Your own picture'), pick),
-      look.pic && [slide('Fade the picture', 'shade', 90, 30), slide('Blur it', 'blur', 20, 0)],
+      look.pic && [slide('Fade the picture', 'shade', 90, 30), slide('Blur it', 'blur', 20, 0), slide('Message blocks, from see-through to solid', 'solid', 100, 84)],
       h('div.line', null, h('button.btn.zing', { onclick: () => save(false) }, 'Save for me'), all && h('button.btn', { onclick: () => save(true) }, 'Save for everyone here')), all && h('p.hint', null, 'Whoever chose a look just for themselves keeps it.'),
       (S.me.looks?.[id] || c.look && all) && h('div.line', null, S.me.looks?.[id] && h('button.btn', { onclick: () => drop(false) }, c.look ? 'Use everyone\'s look' : 'Back to normal'), c.look && all && h('button.btn', { onclick: () => drop(true) }, 'Remove it for everyone'))].flat(); });
   };

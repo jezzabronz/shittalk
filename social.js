@@ -19,6 +19,11 @@ export function makeSocial(x) {
   s.log = (me, what) => db.run('INSERT INTO log (id, at, who, what) VALUES (?, ?, ?, ?)', token(9), Date.now(), me.id, what.slice(0, 300));
   on('GET', '/api/log', ({ me }) => { if (me.role === 'member') no(403, 'Only an admin can do that'); return { log: db.all('SELECT at, who, what FROM log ORDER BY at DESC LIMIT 200') }; });
 
+  /** A line in the chat itself that says what somebody changed there. It isn't news: no notification, and nothing to read. */
+  s.note = (me, c, text) => { const at = Date.now(), id = Number(db.run('INSERT INTO messages (channel, user, text, at, expires, note) VALUES (?, ?, ?, ?, ?, 1)', c.id, me.id, text.slice(0, 300), at, c.expire ? at + c.expire * 1000 : null).lastInsertRowid); tell({ t: 'message', message: messageViews([message(id)])[0] }, audience(channel(c.id))); };
+  const named = ids => ids.map(i => member(i).name).join(', ');
+  s.cameAndWent = (me, c, came, went) => { if (came.length) s.note(me, c, `added ${named(came)}`); if (went.length) s.note(me, c, `removed ${named(went)}`); };
+
   // ---------- Status, do not disturb and quiet hours ----------
   s.busy = u => u.dnd === -1 || u.dnd > Date.now();
   s.quiet = u => {
@@ -70,11 +75,11 @@ export function makeSocial(x) {
   on('POST', '/api/messages/:id/pin', ({ me, args, body }) => {
     const m = message(args[0]), c = enter(me, m.channel);
     if (body.on && !m.pinned && db.get('SELECT COUNT(*) n FROM messages WHERE channel = ? AND pinned IS NOT NULL', c.id).n >= 50) no(400, 'There are 50 pinned messages here already. Unpin one first.');
-    db.run('UPDATE messages SET pinned = ? WHERE id = ?', body.on ? m.pinned || Date.now() : null, m.id); show(m); return { ok: true };
+    if (m.note) no(400, 'This line can\'t be pinned'); db.run('UPDATE messages SET pinned = ? WHERE id = ?', body.on ? m.pinned || Date.now() : null, m.id); show(m); if (!!body.on !== !!m.pinned) s.note(me, c, body.on ? 'pinned a message' : 'unpinned a message'); return { ok: true };
   });
 
   // ---------- Threads ----------
-  s.rootOf = (id, c) => { const m = message(id); if (m.channel !== c.id || m.thread) no(400, 'You can\'t start a thread there'); return m; };
+  s.rootOf = (id, c) => { const m = message(id); if (m.channel !== c.id || m.thread || m.note) no(400, 'You can\'t start a thread there'); return m; };
   s.inThread = m => [...new Set([m.user, ...db.all('SELECT DISTINCT user FROM messages WHERE thread = ?', m.id).map(r => r.user)])];
   on('GET', '/api/messages/:id/thread', ({ me, args }) => { const m = message(args[0]); enter(me, m.channel); return { messages: messageViews([m, ...db.all('SELECT * FROM (SELECT * FROM messages WHERE thread = ? ORDER BY id DESC LIMIT 500) ORDER BY id', m.id)]) }; });
 
@@ -89,7 +94,7 @@ export function makeSocial(x) {
   s.more = m => {
     const r = m.thread ? null : db.get('SELECT COUNT(*) n, MAX(at) last FROM messages WHERE thread = ?', m.id), card = json(m.card);
     if (card) { const n = card.kind === 'poll' ? card.options.length : 3; card.votes = Array.from({ length: n }, () => []); for (const v of db.all('SELECT user, choice FROM votes WHERE message = ?', m.id)) card.votes[v.choice]?.push(v.user); }
-    return { ...(m.pinned && { pinned: true }), ...(m.thread && { thread: m.thread }), ...(r?.n && { replies: r }), ...(card && { card }), ...(m.expires && { expires: m.expires }), ...(m.preview && { preview: json(m.preview) }), ...(m.hook && { hook: m.hook }) };
+    return { ...(m.pinned && { pinned: true }), ...(m.thread && { thread: m.thread }), ...(r?.n && { replies: r }), ...(card && { card }), ...(m.expires && { expires: m.expires }), ...(m.preview && { preview: json(m.preview) }), ...(m.hook && { hook: m.hook }), ...(m.note && { note: true }) };
   };
   on('POST', '/api/messages/:id/vote', ({ me, args, body }) => {
     const m = message(args[0]), c = enter(me, m.channel), card = json(m.card) || no(400, 'That is not a poll'), n = body.choice; if (fast.hit('v' + me.id)) no(429, 'Slow down a little');
@@ -118,7 +123,7 @@ export function makeSocial(x) {
   };
   on('POST', '/api/channels/:id/expire', ({ me, args, body }) => {
     const c = enter(me, args[0]), n = TIMES.includes(body.seconds) ? body.seconds : no(400, 'Choose one of the times'); if (c.kind !== 'dm') may(me, 'channels');
-    db.run('UPDATE channels SET expire = ? WHERE id = ?', n, c.id); if (c.kind !== 'dm') s.log(me, n ? `made new messages in ${c.name} disappear after ${n / 3600} hours` : `stopped messages in ${c.name} from disappearing`); tellChannels(); return { ok: true };
+    db.run('UPDATE channels SET expire = ? WHERE id = ?', n, c.id); if (c.kind !== 'dm') s.log(me, n ? `made new messages in ${c.name} disappear after ${n / 3600} hours` : `stopped messages in ${c.name} from disappearing`); tellChannels(); if (n !== c.expire) s.note(me, channel(c.id), n ? `made new messages disappear after ${{ 3600: 'an hour', 86400: 'a day', 604800: 'a week', 2592000: '30 days' }[n]}` : 'stopped messages from disappearing'); return { ok: true };
   });
   s.sweep = () => {
     if (!leading()) return;
@@ -169,9 +174,9 @@ export function makeSocial(x) {
   on('GET', '/api/channels/:id/hooks', ({ me, args }) => ({ hooks: db.all('SELECT id, name, by, created FROM hooks WHERE channel = ? ORDER BY created', hookable(me, args[0]).id) }));
   on('POST', '/api/channels/:id/hooks', ({ me, args, body }) => {
     const c = hookable(me, args[0]), name = str(body.name, 32, 'The name'), id = token(9), key = token(24); if (db.get('SELECT COUNT(*) n FROM hooks WHERE channel = ?', c.id).n >= 20) no(400, 'That is enough webhooks');
-    db.run('INSERT INTO hooks (id, channel, name, hash, by, created) VALUES (?, ?, ?, ?, ?, ?)', id, c.id, name, hash(key), me.id, Date.now()); s.log(me, `made the webhook ${name} in ${c.name}`); return { id, path: `/api/hooks/${id}/${key}` };
+    db.run('INSERT INTO hooks (id, channel, name, hash, by, created) VALUES (?, ?, ?, ?, ?, ?)', id, c.id, name, hash(key), me.id, Date.now()); s.log(me, `made the webhook ${name} in ${c.name}`); s.note(me, c, `made the webhook ${name}`); return { id, path: `/api/hooks/${id}/${key}` };
   });
-  on('DELETE', '/api/hooks/:id', ({ me, args }) => { const w = db.get('SELECT * FROM hooks WHERE id = ?', args[0]) || no(404, 'That webhook is gone'); hookable(me, w.channel); db.run('DELETE FROM hooks WHERE id = ?', w.id); s.log(me, `deleted the webhook ${w.name}`); return { ok: true }; });
+  on('DELETE', '/api/hooks/:id', ({ me, args }) => { const w = db.get('SELECT * FROM hooks WHERE id = ?', args[0]) || no(404, 'That webhook is gone'); hookable(me, w.channel); db.run('DELETE FROM hooks WHERE id = ?', w.id); s.log(me, `deleted the webhook ${w.name}`); s.note(me, channel(w.channel), `deleted the webhook ${w.name}`); return { ok: true }; });
   /** Another program posts here. The key in the address is all it needs, so there is no session and no cookie involved. */
   on('POST', '/api/hooks/:id/:key', ({ args, body, from }) => {
     if (tries.blocked(from)) no(429, 'Too many tries'); const w = db.get('SELECT * FROM hooks WHERE id = ?', args[0]); if (!w || !same(w.hash, hash(args[1]))) { tries.hit(from); no(404, 'No such webhook'); }
@@ -236,12 +241,12 @@ export function makeSocial(x) {
     if (b) {
       const mine = json(db.get('SELECT look FROM looks WHERE user = ? AND channel = ?', me.id, c.id)?.look), part = (v, max, usual) => Number.isInteger(v) && v >= 0 && v <= max ? v : usual; look = {};
       if (Number.isInteger(b.hue) && b.hue >= 0 && b.hue < 360) look.hue = b.hue;
-      if (b.pic) { look.pic = String(b.pic); look.shade = part(b.shade, 90, 30); look.blur = part(b.blur, 20, 0); if (![mine?.pic, json(c.look)?.pic].includes(look.pic)) own(me, look.pic, 'look', /^image\//, 10_485_760); } else if (PATTERNS.includes(b.back) && b.back) look.back = b.back;
+      if (b.pic) { look.pic = String(b.pic); look.shade = part(b.shade, 90, 30); look.blur = part(b.blur, 20, 0); look.solid = part(b.solid, 100, 84); if (![mine?.pic, json(c.look)?.pic].includes(look.pic)) own(me, look.pic, 'look', /^image\//, 10_485_760); } else if (PATTERNS.includes(b.back) && b.back) look.back = b.back;
     }
     const kept = look && JSON.stringify(look);
     if (all) { db.run('UPDATE channels SET look = ? WHERE id = ?', kept, c.id); if (look) db.run('DELETE FROM looks WHERE user = ? AND channel = ?', me.id, c.id); if (c.kind !== 'dm') s.log(me, `changed how ${c.name} looks for everyone`); }
     else if (look) db.run('INSERT INTO looks (user, channel, look) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET look = excluded.look', me.id, c.id, kept); else db.run('DELETE FROM looks WHERE user = ? AND channel = ?', me.id, c.id);
-    s.orphans(); s.tellMine(me.id); if (all) tellChannels(); return { ok: true };
+    s.orphans(); s.tellMine(me.id); if (all) { tellChannels(); if (kept !== c.look) s.note(me, c, look ? 'changed how this chat looks' : 'set this chat back to the usual look'); } return { ok: true };
   });
 
   // ---------- Icons for channels, groups, servers and the whole place ----------
@@ -258,7 +263,7 @@ export function makeSocial(x) {
     else no(404, 'Not found'); if (kind === 's') what = 's' + +id;
     const icon = body.file ? String(body.file) : body.emoji ? 'e:' + x.emoji(body.emoji) : null; if (body.file) own(me, icon, 'icon', /^image\//, 2_097_152);
     if (icon) db.run('INSERT INTO icons (what, icon) VALUES (?, ?) ON CONFLICT DO UPDATE SET icon = excluded.icon', what, icon); else db.run('DELETE FROM icons WHERE what = ?', what);
-    s.orphans(); tellIcons(); if (kind !== 'c' || channel(id).kind !== 'dm') s.log(me, `changed the icon of ${name}`); return { ok: true };
+    s.orphans(); tellIcons(); if (kind !== 'c' || channel(id).kind !== 'dm') s.log(me, `changed the icon of ${name}`); if (kind === 'c') s.note(me, channel(id), icon ? 'changed the icon' : 'removed the icon'); return { ok: true };
   });
 
   // ---------- Every picture and file of a chat ----------
@@ -276,7 +281,7 @@ export function makeSocial(x) {
     const name = c => c.kind !== 'dm' ? '#' + c.name : 'Private: ' + (c.name || peopleIn(c).filter(i => i !== me.id).map(i => db.get('SELECT name FROM users WHERE id = ?', i)?.name).join(', ')), names = new Map(), when = t => t && new Date(t).toISOString();
     const files = [], left = []; let total = 0;
     for (const f of db.all("SELECT * FROM files WHERE user = ? AND used IS NOT 'preview' ORDER BY at", me.id)) { const file = `files/${f.id.slice(0, 8)}-${f.name.replace(/[^\p{L}\p{N}._ -]/gu, '_').slice(-80)}`; if (total + f.size > 3.5e9 || files.length > 60_000 || !fs.existsSync(filePath(f.id))) { left.push(f.name); continue; } total += f.size; files.push({ name: file, path: filePath(f.id), message: f.message }); }
-    const messages = db.all('SELECT * FROM messages WHERE user = ? AND hook IS NULL ORDER BY id', me.id).map(m => { if (!names.has(m.channel)) names.set(m.channel, name(channel(m.channel))); return { in: names.get(m.channel), at: when(m.at), text: m.text, edited: when(m.edited) || undefined, poll_or_event: json(m.card) || undefined, gif: json(m.gif)?.url, files: files.filter(f => f.message === m.id).map(f => f.name) }; });
+    const messages = db.all('SELECT * FROM messages WHERE user = ? AND hook IS NULL AND note IS NULL ORDER BY id', me.id).map(m => { if (!names.has(m.channel)) names.set(m.channel, name(channel(m.channel))); return { in: names.get(m.channel), at: when(m.at), text: m.text, edited: when(m.edited) || undefined, poll_or_event: json(m.card) || undefined, gif: json(m.gif)?.url, files: files.filter(f => f.message === m.id).map(f => f.name) }; });
     const data = { name: me.name, role: me.role, joined: when(me.created), status: json(me.status), messages, reactions: db.all('SELECT r.emoji, r.message FROM reactions r WHERE r.user = ?', me.id), votes: db.all('SELECT message, choice FROM votes WHERE user = ?', me.id), waiting_to_be_sent: queued(me.id).map(l => ({ in: name(channel(l.channel)), at: when(l.at), text: l.text, files: l.files.map(f => f.name) })), files_left_out: left };
     res.writeHead(200, { ...SAFE, 'content-type': 'application/zip', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="my-data.zip"` }); await sendZip(res, [{ name: 'my-data.json', body: Buffer.from(JSON.stringify(data, null, 2)) }, ...files]);
   };
